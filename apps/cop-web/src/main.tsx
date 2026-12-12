@@ -1191,6 +1191,9 @@ export function App() {
   const [mapBounds, setMapBounds] = React.useState<MapBounds>(defaultMapBounds);
   const [focusViewRequest, setFocusViewRequest] = React.useState(0);
   const [mapCatalog, setMapCatalog] = React.useState<MapCatalogResponse | null>(null);
+  const [catalogPending, setCatalogPending] = React.useState(false);
+  const [catalogRetryable, setCatalogRetryable] = React.useState(false);
+  const [catalogAttempt, setCatalogAttempt] = React.useState(0);
   const mapCatalogRef = React.useRef<MapCatalogResponse | null>(null);
   const [situationLayers, setSituationLayers] = React.useState<SituationLayer[]>([]);
   const [situationSources, setSituationSources] = React.useState<SituationSourceDescriptor[]>([]);
@@ -1760,6 +1763,16 @@ export function App() {
   const dataAccessReady =
     !awaitingPublicChoice && (authConfig.publicReadEnabled || Boolean(authToken) || authSessionRetainedForOffline);
   const profileAccessReady = Boolean(authToken);
+  const publicAlertOverview =
+    activeWorkspace === "alerts" &&
+    !profileAccessReady &&
+    !authSessionRetainedForOffline &&
+    !initialMapFocus &&
+    !initialSharedMap &&
+    !navigationSession;
+  // Area and proximity monitoring still need the wider data feed.
+  const deferMapData = publicAlertOverview && !proximityAlertEnabled && aoiRules.length === 0;
+  const mapDataReady = dataAccessReady && !deferMapData;
   const [mobilePairCodeFromPath, setMobilePairCodeFromPath] = React.useState(readMobilePairCodeFromLocation);
   const authSubjectId = subjectIdFromAuthSession(authSession);
   const messagingRuntimeEnabled = Boolean(authToken);
@@ -2568,7 +2581,7 @@ export function App() {
   );
 
   React.useEffect(() => {
-    if (!dataAccessReady) {
+    if (!mapDataReady) {
       return;
     }
     if (offlineBootstrapScopeRef.current === userStorageScope) {
@@ -2603,7 +2616,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [applyDashboardData, browserOnline, dataAccessReady, userStorageScope]);
+  }, [applyDashboardData, browserOnline, mapDataReady, userStorageScope]);
 
   React.useEffect(() => {
     if (!isOidcEnabled(authConfig)) {
@@ -2664,7 +2677,7 @@ export function App() {
   }, [authConfig]);
 
   const load = React.useCallback(async () => {
-    if (awaitingPublicChoice) return;
+    if (awaitingPublicChoice || deferMapData) return;
     if (!dataAccessReady) {
       setLoadError("Pro načtení situačních dat je potřeba přihlášení nebo zapnutý veřejný režim čtení.");
       return;
@@ -2728,6 +2741,7 @@ export function App() {
     awaitingPublicChoice,
     browserOnline,
     dataAccessReady,
+    deferMapData,
     ensureFreshAuthSession,
     persistOfflineSnapshot,
     refreshAuthSessionForRequest,
@@ -2841,7 +2855,7 @@ export function App() {
   }, []);
 
   React.useEffect(() => {
-    if (!dataAccessReady) {
+    if (!mapDataReady) {
       setStreamStatus("offline");
       return;
     }
@@ -2985,7 +2999,7 @@ export function App() {
   }, [
     authToken,
     browserOnline,
-    dataAccessReady,
+    mapDataReady,
     ensureFreshAuthSession,
     streamReconnectAttempt,
     trackHistoryLimit,
@@ -3048,11 +3062,25 @@ export function App() {
     setCommunityStatus("loading");
     setMissionArenaStatus("loading");
     setTakStatus(authToken ? "loading" : "disabled");
-    fetchMapCatalog(apiBase, authToken, { includePartner: Boolean(authToken), locale: appLanguageToLocale(language) })
-      .then((catalog) => {
+    setCatalogPending(true);
+    setCatalogRetryable(false);
+    let retryTimer: number | undefined;
+    let controller: AbortController;
+    const loadCatalog = async () => {
+      controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 15_000);
+      let received = false;
+      try {
+        const catalog = await fetchMapCatalog(apiBase, authToken, {
+          includePartner: Boolean(authToken),
+          locale: appLanguageToLocale(language),
+          signal: controller.signal
+        });
+        received = true;
         if (cancelled) {
           return;
         }
+        setCatalogPending(false);
         setMapCatalog(catalog);
         const nextSituationLayers = mapCatalogToSituationLayers(catalog);
         const nextSafetyLayers = mapCatalogToSafetyLayers(catalog);
@@ -3109,9 +3137,20 @@ export function App() {
             setVisibleSafetyLayerIds(normalizeSafetyLayerIds(defaultLayers));
           }
         }
-      })
-      .catch((error: unknown) => {
+      } catch (error) {
         if (!cancelled) {
+          const transient =
+            !received &&
+            !authToken &&
+            (controller.signal.aborted ||
+              error instanceof TypeError ||
+              (error instanceof CopApiError && [502, 503, 504].includes(error.status)));
+          if (transient && retryTimer === undefined && navigator.onLine !== false) {
+            retryTimer = window.setTimeout(loadCatalog, 1500);
+            return;
+          }
+          setCatalogPending(false);
+          setCatalogRetryable(transient);
           setMapCatalog(null);
           setSituationLayers([]);
           setSituationSources([]);
@@ -3134,14 +3173,21 @@ export function App() {
           setMissionArenaWarnings([message]);
           setTakWarnings([message]);
         }
-      });
+      } finally {
+        window.clearTimeout(timeout);
+      }
+    };
 
+    void loadCatalog();
     return () => {
       cancelled = true;
+      window.clearTimeout(retryTimer);
+      controller.abort();
     };
   }, [
     apiBase,
     authToken,
+    catalogAttempt,
     dataAccessReady,
     awaitingPublicChoice,
     language,
@@ -3193,7 +3239,7 @@ export function App() {
     if (
       !documentVisible ||
       !autoRefresh ||
-      !dataAccessReady ||
+      !mapDataReady ||
       !mapBounds ||
       situationRasterRefreshSeconds === undefined
     ) {
@@ -3204,10 +3250,10 @@ export function App() {
       setSituationRasterRefreshTick((current) => current + 1);
     }, situationRasterRefreshSeconds * 1000);
     return () => window.clearInterval(timer);
-  }, [autoRefresh, dataAccessReady, documentVisible, mapBounds, situationRasterRefreshSeconds]);
+  }, [autoRefresh, mapDataReady, documentVisible, mapBounds, situationRasterRefreshSeconds]);
 
   React.useEffect(() => {
-    if (!dataAccessReady || !weatherRadarSelected) {
+    if (!mapDataReady || !weatherRadarSelected) {
       setWeatherRadarFrames([]);
       setWeatherRadarFrameIndex(0);
       setWeatherRadarPlaybackStatus("disabled");
@@ -3236,17 +3282,17 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [apiBase, authToken, dataAccessReady, weatherRadarFrameCatalogTick, weatherRadarSelected]);
+  }, [apiBase, authToken, mapDataReady, weatherRadarFrameCatalogTick, weatherRadarSelected]);
 
   React.useEffect(() => {
-    if (!documentVisible || !autoRefresh || !dataAccessReady || !weatherRadarSelected) {
+    if (!documentVisible || !autoRefresh || !mapDataReady || !weatherRadarSelected) {
       return;
     }
     const timer = window.setInterval(() => {
       setWeatherRadarFrameCatalogTick((current) => current + 1);
     }, 300 * 1000);
     return () => window.clearInterval(timer);
-  }, [autoRefresh, dataAccessReady, documentVisible, weatherRadarSelected]);
+  }, [autoRefresh, mapDataReady, documentVisible, weatherRadarSelected]);
 
   const weatherWebcamDetailCandidates = React.useMemo(
     () =>
@@ -3341,7 +3387,7 @@ export function App() {
   }, [documentVisible, weatherRadarFrames.length, weatherRadarPlaybackEnabled]);
 
   React.useEffect(() => {
-    if (!dataAccessReady) {
+    if (!mapDataReady) {
       return;
     }
     if (!mapBounds) {
@@ -3429,7 +3475,7 @@ export function App() {
     apiBase,
     authToken,
     coverageTechnology,
-    dataAccessReady,
+    mapDataReady,
     effectiveVisibleCatalogLayerIds,
     effectiveVisibleCatalogLayerKey,
     mapBounds,
@@ -3442,7 +3488,7 @@ export function App() {
     if (
       !documentVisible ||
       !autoRefresh ||
-      !dataAccessReady ||
+      !mapDataReady ||
       !mapBounds ||
       !mapCatalog ||
       trafficRefreshPlans.length === 0
@@ -3520,7 +3566,7 @@ export function App() {
     authToken,
     autoRefresh,
     coverageTechnology,
-    dataAccessReady,
+    mapDataReady,
     documentVisible,
     effectiveVisibleCatalogLayerIds,
     effectiveVisibleCatalogLayerKey,
@@ -3532,7 +3578,7 @@ export function App() {
   ]);
 
   React.useEffect(() => {
-    if (!dataAccessReady) {
+    if (!mapDataReady) {
       return;
     }
     const catalogLayerIds = mapCatalog
@@ -3596,7 +3642,7 @@ export function App() {
   }, [
     apiBase,
     authToken,
-    dataAccessReady,
+    mapDataReady,
     effectiveVisibleCatalogLayerIds,
     effectiveVisibleCatalogLayerKey,
     mapBounds,
@@ -3607,7 +3653,7 @@ export function App() {
   const watchedAreaSafetyBounds = React.useMemo(() => buildWatchedAreaSafetyBounds(aoiRules), [aoiRules]);
 
   React.useEffect(() => {
-    if (!dataAccessReady || !mapCatalog || !watchedAreaSafetyBounds) {
+    if (!mapDataReady || !mapCatalog || !watchedAreaSafetyBounds) {
       setWatchedAreaSafetyFeatures([]);
       return;
     }
@@ -3644,10 +3690,10 @@ export function App() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [apiBase, authToken, dataAccessReady, mapCatalog, watchedAreaSafetyBounds]);
+  }, [apiBase, authToken, mapDataReady, mapCatalog, watchedAreaSafetyBounds]);
 
   React.useEffect(() => {
-    if (!dataAccessReady) {
+    if (!mapDataReady) {
       return;
     }
     if (!mapBounds) {
@@ -3713,7 +3759,7 @@ export function App() {
   }, [
     apiBase,
     authToken,
-    dataAccessReady,
+    mapDataReady,
     effectiveVisibleCatalogLayerIds,
     effectiveVisibleCatalogLayerKey,
     mapBounds,
@@ -3798,7 +3844,7 @@ export function App() {
   ]);
 
   React.useEffect(() => {
-    if (!dataAccessReady) {
+    if (!mapDataReady) {
       return;
     }
     if (!mapBounds) {
@@ -3859,7 +3905,7 @@ export function App() {
     apiBase,
     authToken,
     communityRefreshNonce,
-    dataAccessReady,
+    mapDataReady,
     effectiveVisibleCatalogLayerIds,
     effectiveVisibleCatalogLayerKey,
     mapBounds,
@@ -3868,7 +3914,7 @@ export function App() {
   ]);
 
   React.useEffect(() => {
-    if (!dataAccessReady) {
+    if (!mapDataReady) {
       return;
     }
     if (!mapBounds) {
@@ -3928,7 +3974,7 @@ export function App() {
   }, [
     apiBase,
     authToken,
-    dataAccessReady,
+    mapDataReady,
     effectiveVisibleCatalogLayerIds,
     effectiveVisibleCatalogLayerKey,
     mapBounds,
@@ -3936,7 +3982,7 @@ export function App() {
   ]);
 
   React.useEffect(() => {
-    if (!dataAccessReady) {
+    if (!mapDataReady) {
       return;
     }
     if (!effectiveVisibleCatalogLayerIds.includes("user.sketch.drawings")) {
@@ -3979,17 +4025,10 @@ export function App() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [
-    apiBase,
-    authToken,
-    dataAccessReady,
-    effectiveVisibleCatalogLayerIds,
-    effectiveVisibleCatalogLayerKey,
-    mapBounds
-  ]);
+  }, [apiBase, authToken, mapDataReady, effectiveVisibleCatalogLayerIds, effectiveVisibleCatalogLayerKey, mapBounds]);
 
   React.useEffect(() => {
-    if (!dataAccessReady || !health || offlineSnapshotState.kind === "active" || streamStatus !== "live") {
+    if (!mapDataReady || !health || offlineSnapshotState.kind === "active" || streamStatus !== "live") {
       return;
     }
     const lastPersisted = offlineSnapshotLastPersistedRef.current;
@@ -4009,7 +4048,7 @@ export function App() {
     }, persistDelay);
     return () => window.clearTimeout(timer);
   }, [
-    dataAccessReady,
+    mapDataReady,
     health,
     objects,
     offlineSnapshotState.kind,
@@ -7052,15 +7091,6 @@ export function App() {
   const showDataControls = activeWorkspace === "data";
   const showSourceControls = activeWorkspace === "sources";
   const showAlertControls = activeWorkspace === "alerts";
-  // A town search uses the independent local safety feed. Keep the map for
-  // operators, shared views and navigation, even when the alerts tab is open.
-  const publicAlertOverview =
-    showAlertControls &&
-    !profileAccessReady &&
-    !authSessionRetainedForOffline &&
-    !initialMapFocus &&
-    !initialSharedMap &&
-    !navigationSession;
   const showReplayControls = activeWorkspace === "replay";
   const showRadioControls = activeWorkspace === "radio";
   const openIncidentTaskStatuses = React.useMemo<IncidentTaskStatus[]>(() => ["open", "in_progress", "blocked"], []);
@@ -7562,9 +7592,13 @@ export function App() {
 
   const catalogGroupViews = React.useMemo(() => buildCatalogGroupViews(mapCatalog), [mapCatalog]);
   const activeCatalogGroup = catalogGroupViews.find((view) => view.group.groupId === activeCatalogGroupId) ?? null;
-  const safetyDataCurrent = localSafetyFeed.state === "current";
+  const evidenceState =
+    localSafetyLocation && browserOnline && dataAccessReady && !mapCatalog && catalogPending
+      ? "loading"
+      : localSafetyFeed.state;
+  const safetyDataCurrent = evidenceState === "current";
   const priorityAlert = safetyDataCurrent ? priorityAlertSummary.primary : null;
-  const emptySafetyCopy = localSafetyEmptyCopy(localSafetyFeed.state);
+  const emptySafetyCopy = localSafetyEmptyCopy(evidenceState);
   const operationTitle = priorityAlert?.title ?? emptySafetyCopy.badge;
   const operationBadge = priorityAlert ? "Ověřeno" : emptySafetyCopy.badge;
   const priorityAlertAdditionalLabel =
@@ -7591,7 +7625,7 @@ export function App() {
     mobileSheet && `mobile-sheet-${mobileSheet}`,
     mobileSheet && "mobile-sheet-open",
     messagingOpen && messagingPinned && "shell-messaging-docked",
-    !workspaceLayout.statusbarVisible && "shell-statusbar-hidden"
+    (!workspaceLayout.statusbarVisible || deferMapData) && "shell-statusbar-hidden"
   );
   const workspaceClassName = clsx(
     "workspace",
@@ -8700,7 +8734,12 @@ export function App() {
                 />
                 <SafetyAlertBoard
                   features={publicSafetyAlertFeatures}
-                  evidenceState={localSafetyFeed.state}
+                  evidenceState={evidenceState}
+                  onRetry={
+                    catalogRetryable && !mapCatalog && browserOnline && dataAccessReady && localSafetyLocation
+                      ? () => setCatalogAttempt((attempt) => attempt + 1)
+                      : undefined
+                  }
                   checkedAt={localSafetyFeed.checkedAt}
                   onSelectFeature={(featureId) => {
                     if (mobileSheetViewport) {
@@ -9262,7 +9301,7 @@ export function App() {
         }}
       />
 
-      {workspaceLayout.statusbarVisible ? (
+      {workspaceLayout.statusbarVisible && !deferMapData ? (
         <footer className="app-statusbar" aria-label="Provozní stav aplikace">
           {activeWorkspace === "map" ? (
             <WorkspaceLayoutControls layout={workspaceLayout} onChange={updateWorkspaceLayout} />
@@ -11304,11 +11343,13 @@ export function SafetyAlertBoard({
   features,
   evidenceState,
   checkedAt,
+  onRetry,
   onSelectFeature
 }: {
   features: SituationFeature[];
   evidenceState: LocalSafetyState;
   checkedAt?: number | null;
+  onRetry?: () => void;
   onSelectFeature: (featureId: string) => void;
 }) {
   const summary = summarizeSafetyAlerts(features);
@@ -11335,6 +11376,11 @@ export function SafetyAlertBoard({
         ) : null}
         {!current && features.length > 0 ? <span>Výpis může být neúplný nebo neaktuální.</span> : null}
       </div>
+      {onRetry ? (
+        <button type="button" className="mini-button" onClick={onRetry}>
+          Zkusit načíst výstrahy znovu
+        </button>
+      ) : null}
       {current && features.length > 0 ? (
         <div className="alert-summary-grid">
           <MetricTile label="Kritické" value={summary.critical} tone={summary.critical > 0 ? "warn" : "neutral"} />

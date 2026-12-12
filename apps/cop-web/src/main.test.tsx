@@ -360,7 +360,7 @@ afterEach(() => {
 });
 
 describe("public entry", () => {
-  function prepareVisitor(session?: Promise<Response>, place?: Promise<Response>) {
+  function prepareVisitor(session?: Promise<Response>, place?: Promise<Response>, catalog?: () => Response) {
     vi.stubEnv("VITE_COP_AUTH_MODE", "oidc");
     vi.stubEnv("VITE_COP_BFF_SESSION_ENABLED", "true");
     vi.stubEnv("VITE_COP_OIDC_ISSUER", "https://auth.example.test/realms/cop");
@@ -368,7 +368,7 @@ describe("public entry", () => {
       const url = String(input);
       if (url.endsWith("/api/v1/auth/session")) return session ?? new Response(null, { status: 401 });
       if (url.includes("/api/v1/geocode/search") && place) return place;
-      if (url.includes("/api/v1/map/catalog")) return jsonResponse(testMapCatalogResponse());
+      if (url.includes("/api/v1/map/catalog")) return catalog?.() ?? jsonResponse(testMapCatalogResponse());
       if (url.includes("/api/v1/map/query")) return jsonResponse(emptyMapQueryResponse([]));
       if (url.includes("/health/ready")) return jsonResponse({ status: "ok" });
       return jsonResponse({ items: [] });
@@ -435,7 +435,40 @@ describe("public entry", () => {
     await act(async () => finish(new Response(null, { status: 401 })));
     expect(screen.getByDisplayValue("Brno")).toBe(input);
     expect(requests().filter((path) => path === "/api/v1/map/catalog")).toHaveLength(1);
+    expect(requests()).not.toContain("/api/v1/cop/track-history");
+    expect(requests()).not.toContain("/api/v1/cop/tracks");
+    expect(requests()).not.toContain("/api/v1/map/query");
     expect(getCurrentPosition).not.toHaveBeenCalled();
+  });
+
+  it("retries a transient public catalog failure once and lets the visitor recover without losing the town", async () => {
+    const catalog = vi.fn(() => new Response(null, { status: 503 }));
+    const { getCurrentPosition, requests } = prepareVisitor(undefined, undefined, catalog);
+    writeWatchedSafetyLocation({ label: "Tábor", lat: 49, lon: 14, source: "place" }, "anonymous");
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Výstrahy pro obec/u }));
+    expect(await screen.findByText("Místní výstrahy se načítají.")).toBeTruthy();
+    const retry = await screen.findByRole("button", { name: "Zkusit načíst výstrahy znovu" }, { timeout: 5000 });
+    expect(catalog).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Aktuální výstrahy v okolí nelze spolehlivě ověřit.")).toBeTruthy();
+    catalog.mockImplementation(() => jsonResponse(testMapCatalogResponse()));
+    fireEvent.click(retry);
+    await waitFor(() => expect(catalog).toHaveBeenCalledTimes(3));
+    expect(screen.queryByText("Zkusit načíst výstrahy znovu")).toBeNull();
+    expect(screen.getByRole("button", { name: /Zobrazit výstrahy v okolí.*Tábor/u })).toBeTruthy();
+    expect(requests()).not.toContain("/api/v1/cop/track-history");
+    expect(getCurrentPosition).not.toHaveBeenCalled();
+  });
+
+  it.each([401, 403, 429])("does not automatically retry a catalog response of %i", async (status) => {
+    const catalog = vi.fn(() => new Response(null, { status }));
+    prepareVisitor(undefined, undefined, catalog);
+    writeWatchedSafetyLocation({ label: "Tábor", lat: 49, lon: 14, source: "place" }, "anonymous");
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Výstrahy pro obec/u }));
+    await screen.findByText("Aktuální výstrahy v okolí nelze spolehlivě ověřit.");
+    expect(catalog).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Zkusit načíst výstrahy znovu")).toBeNull();
   });
 
   it("does not ask for GPS again when returning with a saved town", async () => {

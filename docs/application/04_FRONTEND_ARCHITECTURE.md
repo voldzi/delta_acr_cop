@@ -139,10 +139,19 @@ Dokončení kontroly relace nesmí uživatele přesunout z vybrané obce na mapu
 Sdílený odkaz, obnovená navigace i obnovená přihlášená relace vedou přímo
 do aplikace. Odkaz na obec a dříve vybraná obec při startu nevyžadují
 zaměření polohy. Veřejný přehled pro obec používá samostatný zdroj výstrah
-a načtení mapy odkládá až na její otevření. Ve sdíleném pohledu, během
+a načtení mapy odkládá až na její otevření. Pokud návštěvník nesleduje
+perimetr ani zóny, přehled nespouští ani přenos pohybu objektů, jejich
+historie a vrstev mapy. Ve sdíleném pohledu, během
 navigace a u přihlášeného operátora zůstává mapa součástí rozhraní. Pokud
 nelze spustit WebGL 2, lze dál číst výstrahy a opakovat načtení samotné mapy.
 Ostatní chyby dál řeší společná obnova aplikace.
+
+Na načtení katalogu má web 15 sekund. Při výpadku spojení, vypršení této
+lhůty nebo odpovědi 502, 503 či 504 anonymní web po 1,5 sekundy opakuje
+požadavek jednou. Pokud výpadek pokračuje, lze načtení výstrah zopakovat
+ručně se zachováním obce. Odpovědi 401, 403 a 429 tento postup nespouštějí.
+Při změně relace se předchozí požadavek i časovač zruší. Samotné načtení
+katalogu nepotvrzuje aktuálnost výstrah.
 
 Web načte chráněné profily tras po přihlášení. Klient zachová HTTP stav
 a kód ze stávající obálky chyb COP. Při `422 ROUTING_LOCATION_NOT_ROUTABLE`

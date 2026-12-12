@@ -2098,6 +2098,7 @@ export interface MapCatalogOptions {
   includeDiagnostics?: boolean;
   includePartner?: boolean;
   locale?: string;
+  signal?: AbortSignal;
 }
 
 export interface MapFeatureQueryOptions {
@@ -2952,6 +2953,7 @@ export async function fetchMapCatalog(
   const encodedQuery = query.toString();
   const suffix = encodedQuery ? `?${encodedQuery}` : "";
   return fetchJson<MapCatalogResponse>(`${apiBase}/api/v1/map/catalog${suffix}`, {
+    signal: options.signal,
     headers: authHeaders(token)
   });
 }
