@@ -464,6 +464,7 @@ h1 {
 
 .safety-location-card {
   display: grid;
+  align-content: start;
   min-width: 0;
   overflow-wrap: anywhere;
   gap: 12px;
@@ -505,12 +506,37 @@ h1 {
 .safety-location-search input {
   width: 100%;
   min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid #547485;
+  border-radius: 8px;
+  color: #eff8fb;
+  background: #10232e;
   font-size: 1rem;
+}
+
+.safety-location-search input::placeholder {
+  color: #adc1ce;
+}
+
+.safety-location-search input:focus-visible {
+  outline: 2px solid #78d4e3;
+  outline-offset: 2px;
 }
 
 .safety-location-card .mini-button,
 .safety-location-results button {
   min-height: 44px;
+  border-radius: 8px;
+  font-size: 0.875rem;
+}
+
+.safety-location-card .mini-button {
+  justify-content: center;
+}
+
+.safety-location-card .safety-location-search button {
+  color: #071620;
+  background: #78d4e3;
 }
 
 .safety-location-results {
@@ -5206,6 +5232,26 @@ h1 {
   min-height: 0;
 }
 
+.map-unavailable {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-content: safe center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 16px;
+  overflow: auto;
+  text-align: center;
+}
+
+.map-unavailable strong {
+  width: 100%;
+}
+
+.map-unavailable button {
+  min-height: 44px;
+}
+
 .weather-radar-playback-panel {
   position: absolute;
   right: clamp(78px, 8vw, 124px);
@@ -7669,10 +7715,6 @@ h1 {
   min-height: 0;
   overflow: hidden;
   padding: 12px;
-}
-
-.alert-operations-deck {
-  grid-template-columns: minmax(0, 1.05fr) minmax(250px, 0.72fr) minmax(300px, 0.9fr);
 }
 
 .incident-warning code {
@@ -12157,22 +12199,83 @@ dd {
   }
 }
 
+/* Size cards against the remaining width after resizable operator sidebars. */
+.shell.app-shell-v2 .center-column-alerts {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.shell.app-shell-v2 .public-alert-overview .center-column-alerts {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.public-alert-overview .map-stage {
+  display: none;
+}
+
+.shell.app-shell-v2 .alert-operations-deck {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  grid-auto-rows: max-content;
+  align-content: start;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.shell.app-shell-v2 .alert-operations-deck > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.shell.app-shell-v2 .alert-operations-deck .alert-list {
+  flex: none;
+  overflow: visible;
+}
+
+@media (min-width: 861px) {
+  .shell.app-shell-v2 .public-alert-overview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .shell.app-shell-v2 .public-alert-overview.workspace-right-open {
+    grid-template-columns: minmax(0, 1fr) minmax(280px, var(--workspace-right-width));
+  }
+
+  .shell.app-shell-v2 .public-alert-overview.workspace-right-collapsed {
+    grid-template-columns: minmax(0, 1fr) 64px;
+  }
+
+  .public-alert-overview .right-panel {
+    display: block;
+    grid-column: auto;
+  }
+
+  .public-alert-overview .alert-operations-deck {
+    width: min(100%, 1080px);
+    margin-inline: auto;
+    padding: 24px;
+    gap: 20px;
+  }
+
+  .public-alert-overview .alert-operations-deck > * {
+    border-radius: 14px;
+    padding: 20px;
+  }
+}
+
 /* Let stacked alert panels grow; one outer scroller keeps their status visible. */
 @media (max-width: 860px) {
+  .shell.app-shell-v2 .center-column-alerts {
+    grid-template-rows: 0 minmax(0, 1fr);
+  }
+
   .shell.app-shell-v2 .alert-operations-deck {
     display: flex;
     flex-direction: column;
-    overflow-y: auto;
-    overscroll-behavior: contain;
+    padding: 8px;
   }
 
   .shell.app-shell-v2 .alert-operations-deck > * {
     flex: 0 0 auto;
-    overflow: visible;
-  }
-
-  .shell.app-shell-v2 .alert-operations-deck .alert-list {
-    flex: none;
     overflow: visible;
   }
 }

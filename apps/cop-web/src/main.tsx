@@ -116,6 +116,7 @@ import {
   connectCopStream,
   confirmCommunityReport,
   confirmMobilePairingSession,
+  CopApiError,
   createIncident,
   createIncidentTask,
   createCommunityAttachmentUpload,
@@ -509,7 +510,7 @@ type DomainScope = "all" | "AIR" | "LAND" | "SEA" | "RESCUE" | "OTHER";
 type PreferenceSettings = ViewProfileSettings | UserPreferences;
 type SettingsTab = "map" | "data" | "workspace" | "awareness" | "account";
 type WorkspaceTemplateId = "civil" | "operations" | "field";
-type LoginPromptReason = "account" | "ai" | "alert" | "chat" | "profile" | "report";
+type LoginPromptReason = "account" | "ai" | "alert" | "chat" | "profile" | "report" | "route";
 type ProfileSyncStatus = "disabled" | "error" | "loading" | "saving" | "synced";
 type SituationLayerStatus = "disabled" | "loading" | "online" | "degraded" | "zoom";
 type CoverageTechnology = "2G" | "4G" | "5G";
@@ -750,6 +751,20 @@ interface NavigationRouteOptions {
   loadingLabel?: string;
   profileId?: string;
   summaryLabel?: string;
+}
+
+function routeFailureMessage(error: unknown): string {
+  if (error instanceof CopApiError) {
+    if (error.status === 422 && error.code === "ROUTING_LOCATION_NOT_ROUTABLE") {
+      return "Začátek nebo cíl nelze napojit na trasu. Zvolte bod na přístupné komunikaci nebo jiný způsob dopravy.";
+    }
+    if (error.status === 422) return "Pro zadané body a omezení nelze najít trasu. Zkontrolujte výběr.";
+    if (error.status === 401) return "Pro výpočet trasy se přihlaste.";
+    if (error.status === 403) return "Tento účet nemá oprávnění k výpočtu trasy.";
+    if (error.status === 429) return "Požadavků je příliš mnoho. Zkuste trasu vypočítat později.";
+    if (error.status >= 500) return "Výpočet trasy je dočasně nedostupný. Zkuste to za chvíli.";
+  }
+  return "Trasu se nepodařilo vypočítat. Zkontrolujte připojení a zadané body.";
 }
 
 interface NavigationProfileOption {
@@ -5812,7 +5827,7 @@ export function App() {
       location: UserLocation,
       target: EmergencyRouteTarget,
       options: NavigationRouteOptions = {}
-    ): Promise<RoutingRouteResponse | null> => {
+    ): Promise<{ response: RoutingRouteResponse } | { error: string } | null> => {
       const normalizedTarget = normalizeEmergencyRouteTarget(target);
       if (!isValidMapPoint(location) || !normalizedTarget) {
         routeRequestIdRef.current += 1;
@@ -5866,16 +5881,16 @@ export function App() {
         const summary = formatEmergencyRouteSummary(primary, response.quality, options.summaryLabel, response);
         setEmergencyRouteMessage(summary);
         setLocationStatus(summary);
-        return response;
+        return { response };
       } catch (error) {
         if (routeRequestIdRef.current !== requestId) {
           return null;
         }
-        const message = error instanceof Error ? error.message : "Zásahovou trasu se nepodařilo vypočítat.";
+        const message = routeFailureMessage(error);
         setEmergencyRouteStatus("error");
         setEmergencyRouteMessage(message);
         setLocationStatus(message);
-        return null;
+        return { error: message };
       }
     },
     [apiBase, authToken]
@@ -6166,13 +6181,14 @@ export function App() {
     [authToken]
   );
 
-  const openNavigationProfileDialog = React.useCallback((target: EmergencyRouteTarget | null | undefined) => {
+  const openNavigationProfileDialog = useEventCallback((target: EmergencyRouteTarget | null | undefined) => {
+    if (!profileAccessReady) return openLoginPrompt("route");
     const normalizedTarget = normalizeEmergencyRouteTarget(target);
     setNavigationStartError(
       normalizedTarget ? null : "Navigaci nelze spustit, protože zvolený cíl nemá platné souřadnice."
     );
     setNavigationDraftTarget(normalizedTarget);
-  }, []);
+  });
 
   const focusMapForNavigation = React.useCallback(
     (session: NavigationSession, location: UserLocation | null = userLocation) => {
@@ -6222,17 +6238,18 @@ export function App() {
         setLocationStatus(formatUserLocation(location));
         const profileOption =
           navigationProfileOptions.find((option) => option.id === profile) ?? navigationProfileOptions[0]!;
-        const response = await runEmergencyRouteFromLocation(location, normalizedTarget, {
+        const result = await runEmergencyRouteFromLocation(location, normalizedTarget, {
           avoid: routingAvoidForProfile(profileOption.routeProfileId),
           loadingLabel: `Počítám navigaci (${profileOption.label}) k cíli ${normalizedTarget.label ?? "vybraný bod"}...`,
           profileId: profileOption.routeProfileId,
           summaryLabel: navigationProfileLabel(profile)
         });
         if (!navigationAuthorityRef.current.isCurrent(navigationTicket)) return;
-        if (!response) {
-          setNavigationStartError("Navigaci se nepodařilo připravit.");
+        if (!result || "error" in result) {
+          setNavigationStartError(result?.error ?? "Navigaci se nepodařilo připravit.");
           return;
         }
+        const { response } = result;
         const routeCoordinates = routingRouteCoordinates(response);
         if (routeCoordinates.length < 2) {
           setNavigationStartError("SIM nevrátil geometrii trasy potřebnou pro navigaci.");
@@ -7035,6 +7052,15 @@ export function App() {
   const showDataControls = activeWorkspace === "data";
   const showSourceControls = activeWorkspace === "sources";
   const showAlertControls = activeWorkspace === "alerts";
+  // A town search uses the independent local safety feed. Keep the map for
+  // operators, shared views and navigation, even when the alerts tab is open.
+  const publicAlertOverview =
+    showAlertControls &&
+    !profileAccessReady &&
+    !authSessionRetainedForOffline &&
+    !initialMapFocus &&
+    !initialSharedMap &&
+    !navigationSession;
   const showReplayControls = activeWorkspace === "replay";
   const showRadioControls = activeWorkspace === "radio";
   const openIncidentTaskStatuses = React.useMemo<IncidentTaskStatus[]>(() => ["open", "in_progress", "blocked"], []);
@@ -7551,8 +7577,11 @@ export function App() {
     [authSession, operatorProfile]
   );
   const mapDetailSelected = Boolean(selectedEmergencyRouteInfo || selectedSituationFeature || selectedObject);
+  const effectiveLeftPanelMode = publicAlertOverview ? "hidden" : workspaceLayout.leftPanelMode;
   const effectiveRightPanelMode =
-    activeWorkspace === "map" && !mapDetailSelected ? "hidden" : workspaceLayout.rightPanelMode;
+    (activeWorkspace === "map" || publicAlertOverview) && !mapDetailSelected
+      ? "hidden"
+      : workspaceLayout.rightPanelMode;
   const shellClassName = clsx(
     "shell",
     "app-shell-v2",
@@ -7567,7 +7596,8 @@ export function App() {
   const workspaceClassName = clsx(
     "workspace",
     `workspace-${activeWorkspace}`,
-    `workspace-left-${workspaceLayout.leftPanelMode}`,
+    publicAlertOverview && "public-alert-overview",
+    `workspace-left-${effectiveLeftPanelMode}`,
     `workspace-right-${effectiveRightPanelMode}`
   );
   const shellStyle = React.useMemo(() => {
@@ -7711,15 +7741,19 @@ export function App() {
   const copMapUpdateZonePolygon = useEventCallback(handleAoiRulePolygonUpdate);
   const copMapPickReportLocation = useEventCallback(handleCommunityReportLocationPicked);
   const copMapRequestIsochrone = useEventCallback((target: EmergencyRouteTarget) => {
+    if (!profileAccessReady) return openLoginPrompt("route");
     void requestIsochroneFromPoint(target);
   });
   const copMapRequestNearestAccess = useEventCallback((target: EmergencyRouteTarget) => {
+    if (!profileAccessReady) return openLoginPrompt("route");
     void requestNearestAccessToPoint(target);
   });
   const copMapRequestRoute = useEventCallback((target: EmergencyRouteTarget, profile?: NavigationProfile) => {
+    if (!profileAccessReady) return openLoginPrompt("route");
     void requestEmergencyRouteToPoint(target, profile);
   });
   const copMapStartNavigation = useEventCallback((target: EmergencyRouteTarget, profile?: NavigationProfile) => {
+    if (!profileAccessReady) return openLoginPrompt("route");
     if (profile) {
       void startNavigationToTarget(target, profile);
       return;
@@ -8007,7 +8041,7 @@ export function App() {
         />
 
         <section className={workspaceClassName}>
-          {workspaceLayout.leftPanelMode !== "hidden" ? (
+          {effectiveLeftPanelMode !== "hidden" ? (
             <aside className={`panel left-panel ${showMapLayerControls ? "map-catalog-panel" : ""}`}>
               {workspaceLayout.leftPanelMode === "collapsed" ? (
                 <CollapsedPanelRail
@@ -8368,7 +8402,10 @@ export function App() {
                   </button>
                 </div>
               ) : null}
-              <React.Suspense fallback={<div className="empty-state compact">Načítám mapu...</div>}>
+              <MapPanel
+                deferred={publicAlertOverview}
+                onAlerts={showAlertControls ? undefined : () => setActiveWorkspace("alerts")}
+              >
                 <CopMap
                   alerts={mapAlerts}
                   aoiRules={aoiRules}
@@ -8454,7 +8491,7 @@ export function App() {
                   userLocationFollowEnabled={userLocationFollowEnabled}
                   zoneCreationActive={zoneCreationMode}
                 />
-              </React.Suspense>
+              </MapPanel>
               {activeWorkspace === "map" && displayedRouteNavigationTarget ? (
                 <DisplayedRouteNavigationAction
                   target={displayedRouteNavigationTarget}
@@ -8692,26 +8729,28 @@ export function App() {
                   online={browserOnline}
                   visible={documentVisible}
                 />
-                <IncidentWorkflowBoard
-                  authenticated={profileAccessReady}
-                  error={incidentWorkflowError}
-                  incidents={incidents}
-                  loading={incidentWorkflowLoading}
-                  selectedIncidentId={selectedIncidentId}
-                  statusMessage={incidentWorkflowStatus}
-                  suggestions={incidentSuggestions}
-                  taskDraft={incidentTaskDraft}
-                  tasksByIncidentId={incidentTasksById}
-                  onAcceptSuggestion={(suggestion) => void handleAcceptIncidentSuggestion(suggestion)}
-                  onCreateTask={(incidentId, title) => void handleCreateIncidentTask(incidentId, title)}
-                  onRefresh={() => void loadIncidentWorkflow()}
-                  onSelectIncident={handleSelectIncident}
-                  onTaskDraftChange={setIncidentTaskDraft}
-                  onUpdateIncidentStatus={(incidentId, status) => void handleUpdateIncidentStatus(incidentId, status)}
-                  onUpdateTaskStatus={(incidentId, taskId, status) =>
-                    void handleUpdateIncidentTaskStatus(incidentId, taskId, status)
-                  }
-                />
+                {!publicAlertOverview ? (
+                  <IncidentWorkflowBoard
+                    authenticated={profileAccessReady}
+                    error={incidentWorkflowError}
+                    incidents={incidents}
+                    loading={incidentWorkflowLoading}
+                    selectedIncidentId={selectedIncidentId}
+                    statusMessage={incidentWorkflowStatus}
+                    suggestions={incidentSuggestions}
+                    taskDraft={incidentTaskDraft}
+                    tasksByIncidentId={incidentTasksById}
+                    onAcceptSuggestion={(suggestion) => void handleAcceptIncidentSuggestion(suggestion)}
+                    onCreateTask={(incidentId, title) => void handleCreateIncidentTask(incidentId, title)}
+                    onRefresh={() => void loadIncidentWorkflow()}
+                    onSelectIncident={handleSelectIncident}
+                    onTaskDraftChange={setIncidentTaskDraft}
+                    onUpdateIncidentStatus={(incidentId, status) => void handleUpdateIncidentStatus(incidentId, status)}
+                    onUpdateTaskStatus={(incidentId, taskId, status) =>
+                      void handleUpdateIncidentTaskStatus(incidentId, taskId, status)
+                    }
+                  />
+                ) : null}
                 <PersonalAlertBoard
                   alerts={proximityAlerts}
                   alertRadiusKm={alertRadiusKm}
@@ -10803,7 +10842,11 @@ function NavigationProfileDialog({
             );
           })}
         </div>
-        {error ? <div className="situation-warning">{error}</div> : null}
+        {error ? (
+          <div className="situation-warning" role="alert">
+            {error}
+          </div>
+        ) : null}
       </div>
     </ModalDialog>
   );
@@ -11068,6 +11111,12 @@ function loginPromptContent(reason: LoginPromptReason): { benefits: string[]; de
         benefits: ["Uložíte si vrstvy, zoom, zóny a rozvržení.", "Profil bude dostupný i na dalším zařízení."],
         description: "Vlastní profily pohledu se ukládají na server k vašemu účtu.",
         title: "Přihlaste se pro uložení profilu"
+      };
+    case "route":
+      return {
+        benefits: ["Výstrahy pro obec i veřejná mapa zůstávají dostupné bez účtu."],
+        description: "Pro výběr způsobu dopravy a výpočet trasy je potřeba ověřit účet.",
+        title: "Přihlaste se pro výpočet trasy"
       };
     case "report":
       return {
@@ -26662,6 +26711,44 @@ void import("./web-performance")
     // Client-side telemetry is intentionally fail-open and must never delay COP.
     console.warn("[cop-web] Client performance monitoring is unavailable", error);
   });
+
+// A graphics failure must not take the text alerts or their location picker
+// down with the map. All other failures still reach the root/PWA recovery.
+class MapPanel extends React.Component<
+  React.PropsWithChildren<{ deferred: boolean; onAlerts?: () => void }>,
+  { unavailable: boolean }
+> {
+  state = { unavailable: false };
+
+  static getDerivedStateFromError(error: unknown) {
+    if (!(error instanceof Error) || !/webgl/iu.test(error.message)) throw error;
+    return { unavailable: true };
+  }
+
+  render() {
+    if (this.props.deferred) return null;
+    if (this.state.unavailable) {
+      return (
+        <div className="map-unavailable">
+          <strong role="status">Prohlížeč nemůže zobrazit mapu (WebGL 2).</strong>
+          {this.props.onAlerts ? (
+            <button type="button" className="mini-button" onClick={this.props.onAlerts}>
+              Zobrazit výstrahy bez mapy
+            </button>
+          ) : null}
+          <button type="button" className="mini-button" onClick={() => this.setState({ unavailable: false })}>
+            Zkusit mapu znovu
+          </button>
+        </div>
+      );
+    }
+    return (
+      <React.Suspense fallback={<div className="empty-state compact">Načítám mapu...</div>}>
+        {this.props.children}
+      </React.Suspense>
+    );
+  }
+}
 
 interface RootErrorBoundaryState {
   error: Error | null;

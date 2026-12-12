@@ -35,6 +35,7 @@ import { readWatchedSafetyLocation, writeWatchedSafetyLocation } from "./watched
 const initialMatchMedia = window.matchMedia;
 const initialGeolocation = navigator.geolocation;
 const initialVisibilityState = document.visibilityState;
+const mapHost = vi.hoisted(() => ({ element: "div" as "div" | (() => never) }));
 
 vi.mock("./CopMap", async () => {
   const React = await import("react");
@@ -122,7 +123,7 @@ vi.mock("./CopMap", async () => {
       userLocationFollowEnabled?: boolean;
     }) =>
       React.createElement(
-        "div",
+        mapHost.element,
         {
           "data-auto-fit": String(Boolean(autoFit)),
           "data-focus-center": focusView ? `${focusView.center[0].toFixed(5)},${focusView.center[1].toFixed(5)}` : "",
@@ -335,6 +336,7 @@ vi.mock("./CopMap", async () => {
 });
 
 afterEach(() => {
+  mapHost.element = "div";
   cleanup();
   vi.useRealTimers();
   window.history.replaceState(null, "", "/");
@@ -407,6 +409,8 @@ describe("public entry", () => {
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: /Výstrahy pro obec/u }));
     const input = await screen.findByRole("textbox", { name: "Obec nebo místo" });
+    expect(screen.queryByTestId("cop-map")).toBeNull();
+    expect(screen.queryByText("Incidenty a úkoly")).toBeNull();
     fireEvent.change(input, { target: { value: "Aš" } });
     fireEvent.click(screen.getByRole("button", { name: "Vyhledat" }));
     expect(screen.getByText(/Napište alespoň tři znaky/u)).toBeTruthy();
@@ -458,6 +462,32 @@ describe("public entry", () => {
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: /Podat hlášení/u }));
     expect(await screen.findByText("Přihlaste se pro vložení hlášení")).toBeTruthy();
+    expect(getCurrentPosition).not.toHaveBeenCalled();
+  });
+
+  it("requests sign-in before asking a visitor for the start of a route", async () => {
+    const { getCurrentPosition, requests } = prepareVisitor();
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Prohlédnout celou mapu" }));
+    fireEvent.click(await screen.findByTestId("map-start-navigation"));
+    expect(await screen.findByText("Přihlaste se pro výpočet trasy")).toBeTruthy();
+    expect(getCurrentPosition).not.toHaveBeenCalled();
+    expect(requests().some((path) => path.startsWith("/api/v1/routing/"))).toBe(false);
+  });
+
+  it("keeps alerts accessible after a WebGL failure and retries only the map", async () => {
+    const { getCurrentPosition } = prepareVisitor();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mapHost.element = () => {
+      throw new Error("WebGL2 is required to display this map.");
+    };
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Prohlédnout celou mapu" }));
+    expect(await screen.findByRole("button", { name: "Zobrazit výstrahy bez mapy" })).toBeTruthy();
+    mapHost.element = "div";
+    fireEvent.click(screen.getByRole("button", { name: "Zkusit mapu znovu" }));
+    await screen.findByTestId("cop-map");
+    expect(screen.queryByText("Aplikaci se nepodařilo vykreslit")).toBeNull();
     expect(getCurrentPosition).not.toHaveBeenCalled();
   });
 
@@ -2405,6 +2435,40 @@ describe("COP web dashboard", () => {
     expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/v1/routing/alternatives"))).toHaveLength(
       routeCallCount
     );
+  });
+
+  it.each([
+    [422, "ROUTING_LOCATION_NOT_ROUTABLE", "Začátek nebo cíl nelze napojit na trasu."],
+    [422, "ROUTING_REQUIREMENTS_UNAVAILABLE", "Pro zadané body a omezení nelze najít trasu."],
+    [429, "RATE_LIMITED", "Požadavků je příliš mnoho."],
+    [503, "GRAPH_STALE", "Výpočet trasy je dočasně nedostupný."]
+  ] as const)("explains %s %s without starting navigation", async (status, code, message) => {
+    const getCurrentPosition = vi.fn((success: PositionCallback) =>
+      success({
+        coords: { accuracy: 10, latitude: 50, longitude: 15 },
+        timestamp: Date.now()
+      } as GeolocationPosition)
+    );
+    Object.defineProperty(navigator, "geolocation", { configurable: true, value: { getCurrentPosition } });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/v1/routing/alternatives")) {
+        return Response.json({ error: { code, message: "Internal detail" } }, { status });
+      }
+      if (url.includes("/api/v1/map/catalog")) return jsonResponse(testMapCatalogResponse());
+      if (url.includes("/api/v1/map/query")) return jsonResponse(emptyMapQueryResponse([]));
+      if (url.includes("/health/ready")) return jsonResponse({ status: "ok" });
+      return jsonResponse({ items: [] });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+    fireEvent.click(await screen.findByTestId("map-start-navigation"));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /Auto/u }));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain(message);
+    expect(dialog.textContent).not.toContain("Internal detail");
+    expect(screen.getByTestId("cop-map").getAttribute("data-emergency-route-status")).toBe("error");
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/routing/alternatives"))).toHaveLength(1);
   });
 
   it("starts car navigation from a map navigation action", async () => {

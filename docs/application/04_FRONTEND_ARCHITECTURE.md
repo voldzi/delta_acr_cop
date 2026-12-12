@@ -138,8 +138,17 @@ relace, ale mapa, katalog, živá data a předehřátí offline vrstev počkají
 Dokončení kontroly relace nesmí uživatele přesunout z vybrané obce na mapu.
 Sdílený odkaz, obnovená navigace i obnovená přihlášená relace vedou přímo
 do aplikace. Odkaz na obec a dříve vybraná obec při startu nevyžadují
-zaměření polohy. Profily pro výpočet trasy web načítá až po přihlášení.
-Operátorské vrstvy zůstávají v hlavním rozhraní.
+zaměření polohy. Veřejný přehled pro obec používá samostatný zdroj výstrah
+a načtení mapy odkládá až na její otevření. Ve sdíleném pohledu, během
+navigace a u přihlášeného operátora zůstává mapa součástí rozhraní. Pokud
+nelze spustit WebGL 2, lze dál číst výstrahy a opakovat načtení samotné mapy.
+Ostatní chyby dál řeší společná obnova aplikace.
+
+Web načte chráněné profily tras po přihlášení. Klient zachová HTTP stav
+a kód ze stávající obálky chyb COP. Při `422 ROUTING_LOCATION_NOT_ROUTABLE`
+nabídne kontrolu začátku a cíle nebo změnu způsobu dopravy. Limit požadavků
+a výpadek služby mají samostatná hlášení. Web neposouvá zadaný bod ani
+nespouští navigaci podle neověřené trasy.
 
 3D workspace používá stejná COP data a policy jako 2D mapa. Běží v režimu
 `requestRenderMode`, omezuje počet objektů a historii podle schopností zařízení,

@@ -4457,27 +4457,44 @@ export function isSimulatedAirObject(object: CopObject): boolean {
   return object.domain === "AIR" && (Boolean(object.synthetic) || sourceSystemId.includes("sim"));
 }
 
+export class CopApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string
+  ) {
+    super(message);
+  }
+}
+
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
   if (!response.ok) {
-    const apiMessage = await readApiErrorMessage(response);
-    throw new Error(apiMessage ?? `${response.status} ${response.statusText || "API request failed"} for ${url}`);
+    const error = await readApiError(response);
+    throw new CopApiError(
+      error?.message ?? `${response.status} ${response.statusText || "API request failed"} for ${url}`,
+      response.status,
+      error?.code
+    );
   }
   return (await response.json()) as T;
 }
 
-async function readApiErrorMessage(response: Response): Promise<string | undefined> {
+async function readApiError(response: Response): Promise<{ code?: string; message?: string } | undefined> {
   const contentType = response.headers.get("content-type") ?? "";
   if (!contentType.toLowerCase().includes("application/json")) {
     return undefined;
   }
   try {
-    const body = (await response.clone().json()) as unknown;
+    const body = (await response.json()) as unknown;
     if (typeof body === "object" && body !== null && "error" in body) {
       const error = (body as { error?: unknown }).error;
-      if (typeof error === "object" && error !== null && "message" in error) {
-        const message = (error as { message?: unknown }).message;
-        return typeof message === "string" && message.trim().length > 0 ? message : undefined;
+      if (typeof error === "object" && error !== null) {
+        const { code, message } = error as { code?: unknown; message?: unknown };
+        return {
+          code: typeof code === "string" ? code : undefined,
+          message: typeof message === "string" && message.trim().length > 0 ? message : undefined
+        };
       }
     }
   } catch {
