@@ -127,10 +127,19 @@ Při dalších úpravách platí:
   vlastnictví,
 - veřejný build nesmí obsahovat serverové tokeny ani interní provider URL.
 
-Veřejný anonymní vstup na `/` nabízí tři úkoly běžným jazykem: zjistit výstrahy
-v okolí, podat hlášení a otevřít celou mapu. Úvod se po první volbě zapamatuje a
-nezobrazuje se nad sdíleným nebo hlubokým odkazem. Operátorské vrstvy zůstávají
-v hlavním shellu, ale nejsou podmínkou pro splnění veřejných cest.
+Při první návštěvě `/` lze zjistit výstrahy podle polohy zařízení, vyhledat
+obec bez GPS, přejít k hlášení po přihlášení nebo otevřít celou mapu. Pokud
+prohlížeč polohu neposkytne, vysvětlení i hledání obce zůstanou v panelu
+výstrah. Vyhledávání vyžaduje alespoň tři znaky jako veřejné API. Úprava
+dotazu nebo přepnutí na polohu zařízení zneplatní dřívější výsledky.
+
+Úvod si po první volbě zapamatuje zavření. Do té doby proběhne kontrola
+relace, ale mapa, katalog, živá data a předehřátí offline vrstev počkají.
+Dokončení kontroly relace nesmí uživatele přesunout z vybrané obce na mapu.
+Sdílený odkaz, obnovená navigace i obnovená přihlášená relace vedou přímo
+do aplikace. Odkaz na obec a dříve vybraná obec při startu nevyžadují
+zaměření polohy. Profily pro výpočet trasy web načítá až po přihlášení.
+Operátorské vrstvy zůstávají v hlavním rozhraní.
 
 3D workspace používá stejná COP data a policy jako 2D mapa. Běží v režimu
 `requestRenderMode`, omezuje počet objektů a historii podle schopností zařízení,

@@ -1319,6 +1319,7 @@ export function App() {
         : "Poloha není zaměřená."
   );
   const [isLocating, setIsLocating] = React.useState(false);
+  const [safetyLocationError, setSafetyLocationError] = React.useState<string | null>(null);
   const userLocationRequestGenerationRef = React.useRef(0);
   const [proximityAlertEnabled, setProximityAlertEnabled] = React.useState(
     initialPreferences.proximityAlertEnabled ?? false
@@ -1734,7 +1735,15 @@ export function App() {
   const authenticatedSessionActive = isAuthSessionActive(authSession);
   const nativePushRefreshKeyRef = React.useRef<string | null>(null);
   const authSessionRetainedForOffline = isAuthSessionRetainedForOffline(authSession);
-  const dataAccessReady = authConfig.publicReadEnabled || Boolean(authToken) || authSessionRetainedForOffline;
+  // Keep the entry screen mounted through the BFF session check. A signed-in
+  // operator, a resumed navigation session or a deep link goes straight through.
+  const awaitingPublicChoice =
+    publicWelcomeOpen &&
+    !navigationSession &&
+    !authToken &&
+    (authSession.status === "anonymous" || authSession.status === "authenticating" || authSession.status === "lab");
+  const dataAccessReady =
+    !awaitingPublicChoice && (authConfig.publicReadEnabled || Boolean(authToken) || authSessionRetainedForOffline);
   const profileAccessReady = Boolean(authToken);
   const [mobilePairCodeFromPath, setMobilePairCodeFromPath] = React.useState(readMobilePairCodeFromLocation);
   const authSubjectId = subjectIdFromAuthSession(authSession);
@@ -1806,6 +1815,12 @@ export function App() {
   }, [pendingChatReportDraft, profileAccessReady]);
 
   React.useEffect(() => {
+    if (!authToken) {
+      setRoutingProfiles([]);
+      setRoutingProfilesStatus("idle");
+      setRoutingProfilesMessage("Pro výpočet trasy se přihlaste.");
+      return;
+    }
     let active = true;
     setRoutingProfilesStatus("loading");
     setRoutingProfilesMessage("Načítám SIM routing profily...");
@@ -1897,6 +1912,7 @@ export function App() {
   }, []);
 
   React.useEffect(() => {
+    if (awaitingPublicChoice) return;
     let cancelled = false;
     void fetchWebPushConfig(apiBase)
       .then((nextState) => {
@@ -1955,9 +1971,11 @@ export function App() {
       window.removeEventListener("focus", handleFocus);
       navigator.serviceWorker?.removeEventListener("message", handleServiceWorkerMessage);
     };
-  }, [refreshWebPushState]);
+  }, [awaitingPublicChoice, refreshWebPushState]);
 
   React.useEffect(() => {
+    if (awaitingPublicChoice) return;
+    registerCopServiceWorker();
     if (!import.meta.env.PROD || typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
       return;
     }
@@ -1999,10 +2017,10 @@ export function App() {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("focus", requestWarmup);
     };
-  }, []);
+  }, [awaitingPublicChoice]);
 
   React.useEffect(() => {
-    if (typeof navigator === "undefined" || !navigator.storage) {
+    if (awaitingPublicChoice || typeof navigator === "undefined" || !navigator.storage) {
       setPwaStorageState({ kind: "unsupported" });
       return;
     }
@@ -2027,7 +2045,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [awaitingPublicChoice]);
 
   React.useEffect(() => {
     const storedSession = readStoredNavigationSession(userStorageScope);
@@ -2631,6 +2649,7 @@ export function App() {
   }, [authConfig]);
 
   const load = React.useCallback(async () => {
+    if (awaitingPublicChoice) return;
     if (!dataAccessReady) {
       setLoadError("Pro načtení situačních dat je potřeba přihlášení nebo zapnutý veřejný režim čtení.");
       return;
@@ -2691,6 +2710,7 @@ export function App() {
   }, [
     applyDashboardData,
     authToken,
+    awaitingPublicChoice,
     browserOnline,
     dataAccessReady,
     ensureFreshAuthSession,
@@ -2980,7 +3000,12 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [authToken, documentVisible, loadAlerts, refreshSeconds]);
 
+  // Only the absence of a saved selection changes how the catalog is applied.
+  // Anonymous session transitions create new empty arrays, not new selections.
+  const useDefaultSituationLayers = initialPreferences.situationLayerIds === undefined;
+  const useDefaultSafetyLayers = initialPreferences.safetyLayerIds === undefined;
   React.useEffect(() => {
+    if (awaitingPublicChoice) return;
     if (!dataAccessReady) {
       setSituationStatus("disabled");
       setSituationWarnings(["Pro načtení situačních vrstev je potřeba přihlášení nebo zapnutý veřejný režim čtení."]);
@@ -3055,7 +3080,7 @@ export function App() {
           const nextLayerIds = fromLegacySelection.length > 0 ? fromLegacySelection : defaults;
           return nextLayerIds.filter((layerId) => availableLayerIds.has(layerId));
         });
-        if (initialPreferences.situationLayerIds === undefined) {
+        if (useDefaultSituationLayers) {
           const defaultLayers = nextSituationLayers
             .filter((layer) => layer.defaultVisible)
             .map((layer) => layer.layerId);
@@ -3063,7 +3088,7 @@ export function App() {
             setVisibleSituationLayerIds(normalizeSituationLayerIds(defaultLayers));
           }
         }
-        if (initialPreferences.safetyLayerIds === undefined) {
+        if (useDefaultSafetyLayers) {
           const defaultLayers = nextSafetyLayers.filter((layer) => layer.defaultVisible).map((layer) => layer.layerId);
           if (defaultLayers.length > 0) {
             setVisibleSafetyLayerIds(normalizeSafetyLayerIds(defaultLayers));
@@ -3103,9 +3128,11 @@ export function App() {
     apiBase,
     authToken,
     dataAccessReady,
-    initialPreferences.safetyLayerIds,
-    initialPreferences.situationLayerIds,
-    language
+    awaitingPublicChoice,
+    language,
+    useDefaultSafetyLayers,
+    useDefaultSituationLayers,
+    userStorageScope
   ]);
 
   const effectiveVisibleCatalogLayerIds = React.useMemo(
@@ -4713,12 +4740,13 @@ export function App() {
       navigationActive: Boolean(navigationSession),
       proximityAlertEnabled
     });
-    if (!shouldWatch) {
+    if (awaitingPublicChoice || !shouldWatch) {
       clearUserLocationWatch();
       return;
     }
     startUserLocationWatch();
   }, [
+    awaitingPublicChoice,
     clearUserLocationWatch,
     navigationSession?.id,
     proximityAlertEnabled,
@@ -4731,6 +4759,9 @@ export function App() {
   React.useEffect(() => {
     let cancelled = false;
     if (
+      awaitingPublicChoice ||
+      linkedSafetyLocation ||
+      watchedSafetyLocation ||
       pendingRouteTarget ||
       navigationSessionRef.current ||
       typeof navigator === "undefined" ||
@@ -5053,6 +5084,7 @@ export function App() {
       skipNextPreferenceWriteRef.current = false;
       return;
     }
+    if (awaitingPublicChoice) return;
     writeUserPreferences(currentPreferences, userStorageScope);
     if (!profileAccessReady || !authToken || !profileHydratedRef.current) {
       return;
@@ -5108,6 +5140,7 @@ export function App() {
   }, [
     alertPreferences,
     authToken,
+    awaitingPublicChoice,
     currentPreferences,
     profilePreferencesForSync,
     profileAccessReady,
@@ -5848,8 +5881,9 @@ export function App() {
     [apiBase, authToken]
   );
 
-  function locateUser(routeTarget?: EmergencyRouteTarget, options: { follow?: boolean } = {}) {
+  function locateUser(routeTarget?: EmergencyRouteTarget, options: { follow?: boolean; forAlerts?: boolean } = {}) {
     if (isLocating) return;
+    setSafetyLocationError(null);
     userLocationRequestGenerationRef.current += 1;
     const rawRouteTarget = routeTarget === undefined && !options.follow ? pendingRouteTarget : routeTarget;
     const requestedRouteTarget = normalizeEmergencyRouteTarget(rawRouteTarget);
@@ -5866,6 +5900,7 @@ export function App() {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
       const message =
         "Tento prohlížeč neposkytuje polohu. Otevřete COP například v Safari nebo Chrome se zapnutými polohovými službami.";
+      if (options.forAlerts) setSafetyLocationError("Prohlížeč neposkytuje polohu. Zadejte název obce.");
       setLocationStatus(message);
       if (options.follow) {
         userLocationFollowEnabledRef.current = false;
@@ -5885,6 +5920,7 @@ export function App() {
       .then((location) => {
         if (!isValidMapPoint(location)) {
           const message = "Poloha zařízení nemá platné souřadnice.";
+          if (options.forAlerts) setSafetyLocationError(`${message} Můžete také vyhledat obec.`);
           setLocationStatus(message);
           if (options.follow) {
             userLocationFollowEnabledRef.current = false;
@@ -5925,6 +5961,7 @@ export function App() {
       })
       .catch((error) => {
         const message = error instanceof Error ? error.message : "Polohu se nepodařilo zaměřit.";
+        if (options.forAlerts) setSafetyLocationError(`${message} Můžete také vyhledat obec.`);
         setLocationStatus(message);
         if (options.follow) {
           userLocationFollowEnabledRef.current = false;
@@ -7790,9 +7827,36 @@ export function App() {
     });
 
   const closePublicWelcome = React.useCallback(() => {
+    // A late session/profile response must not undo the visitor's choice.
+    userClaimedMapCameraRef.current = true;
     setPublicWelcomeOpen(false);
     rememberPublicWelcomeDismissed();
   }, []);
+
+  if (awaitingPublicChoice) {
+    return (
+      <PublicWelcome
+        onBrowseMap={() => {
+          closePublicWelcome();
+          setActiveWorkspace("map");
+        }}
+        onCheckArea={(useDevice) => {
+          closePublicWelcome();
+          setActiveWorkspace("alerts");
+          setMobileSheet(null);
+          if (useDevice) {
+            setWatchedSafetyLocation(null);
+            locateUser(undefined, { forAlerts: true });
+          }
+        }}
+        onClose={closePublicWelcome}
+        onReport={() => {
+          closePublicWelcome();
+          startCommunityReportCapture();
+        }}
+      />
+    );
+  }
 
   return (
     <main className={shellClassName} ref={shellRef} style={shellStyle}>
@@ -7803,25 +7867,6 @@ export function App() {
           <span>Mobilní PWA je navržena pro bezpečné ovládání v režimu na výšku.</span>
         </div>
       </div>
-      {publicWelcomeOpen && (authSession.status === "anonymous" || authSession.status === "lab") ? (
-        <PublicWelcome
-          onBrowseMap={() => {
-            closePublicWelcome();
-            setActiveWorkspace("map");
-          }}
-          onCheckArea={() => {
-            closePublicWelcome();
-            setActiveWorkspace("alerts");
-            setMobileSheet(null);
-            locateUser();
-          }}
-          onClose={closePublicWelcome}
-          onReport={() => {
-            closePublicWelcome();
-            startCommunityReportCapture();
-          }}
-        />
-      ) : null}
       <header className="topbar">
         <div className="brand">
           <button
@@ -8601,6 +8646,8 @@ export function App() {
                   linkedLocationLabel={linkedSafetyLocation?.label}
                   watchedLocation={watchedSafetyLocation}
                   deviceLocationAvailable={Boolean(userLocation)}
+                  deviceLocationPending={isLocating}
+                  deviceLocationError={safetyLocationError}
                   onLeaveLinkedLocation={() => setLinkedSafetyLocation(null)}
                   onSelectLocation={(location) => {
                     setLinkedSafetyLocation(null);
@@ -8611,7 +8658,7 @@ export function App() {
                     setLinkedSafetyLocation(null);
                     setWatchedSafetyLocation(null);
                     writeWatchedSafetyLocation(null, userStorageScope);
-                    if (!userLocation) locateUser();
+                    if (!userLocation) locateUser(undefined, { forAlerts: true });
                   }}
                 />
                 <SafetyAlertBoard
@@ -9468,13 +9515,13 @@ function PublicWelcome({
   onReport
 }: {
   onBrowseMap: () => void;
-  onCheckArea: () => void;
+  onCheckArea: (useDevice: boolean) => void;
   onClose: () => void;
   onReport: () => void;
 }) {
   const modal = useModalFocus<HTMLElement>(onClose);
   return (
-    <div className="public-welcome-backdrop" role="presentation">
+    <main className="public-welcome-backdrop">
       <section
         aria-describedby="public-welcome-description"
         aria-labelledby="public-welcome-title"
@@ -9485,21 +9532,26 @@ function PublicWelcome({
         role="dialog"
         tabIndex={-1}
       >
-        <button aria-label="Zavřít úvod" className="public-welcome-close" onClick={onClose} type="button">
-          <X size={20} />
-        </button>
-        <img alt="" className="public-welcome-logo" src="/icons/cop-icon.svg" />
-        <span className="public-welcome-kicker">Civilní situační mapa České republiky</span>
+        <div className="public-welcome-brand">
+          <img alt="" className="public-welcome-logo" src="/icons/cop-icon.svg" />
+          <span>Civilní situační mapa</span>
+        </div>
         <h2 id="public-welcome-title">Co právě potřebujete?</h2>
-        <p id="public-welcome-description">
-          Zjistěte ověřené výstrahy ve svém okolí, otevřete mapu nebo po přihlášení pošlete hlášení.
-        </p>
+        <p id="public-welcome-description">Výstrahy i mapu si můžete prohlédnout bez přihlášení.</p>
         <div className="public-welcome-actions">
-          <button className="public-welcome-action primary" onClick={onCheckArea} type="button">
+          <button className="public-welcome-action primary" onClick={() => onCheckArea(true)} type="button">
             <BellRing aria-hidden="true" size={24} />
             <span>
               <strong>Situace kolem mě</strong>
-              <small>Najít polohu a ukázat aktuální výstrahy</small>
+              <small>Výstrahy podle polohy zařízení</small>
+            </span>
+            <ArrowRight aria-hidden="true" size={19} />
+          </button>
+          <button className="public-welcome-action" onClick={() => onCheckArea(false)} type="button">
+            <Search aria-hidden="true" size={24} />
+            <span>
+              <strong>Výstrahy pro obec</strong>
+              <small>Vyhledat podle názvu bez použití GPS</small>
             </span>
             <ArrowRight aria-hidden="true" size={19} />
           </button>
@@ -9507,7 +9559,7 @@ function PublicWelcome({
             <Camera aria-hidden="true" size={24} />
             <span>
               <strong>Podat hlášení</strong>
-              <small>Přidat popis, polohu a fotografii</small>
+              <small>Po přihlášení přidat popis a fotografii</small>
             </span>
             <ArrowRight aria-hidden="true" size={19} />
           </button>
@@ -9515,9 +9567,14 @@ function PublicWelcome({
         <button className="public-welcome-map" onClick={onBrowseMap} type="button">
           Prohlédnout celou mapu
         </button>
-        <p className="public-welcome-emergency">Při bezprostředním ohrožení volejte 112 nebo 150, 155 či 158.</p>
+        <p className="public-welcome-emergency">
+          V ohrožení volejte <strong>112</strong> nebo 150, 155 či 158.
+        </p>
+        <button aria-label="Zavřít úvod" className="public-welcome-close" onClick={onClose} type="button">
+          <X size={20} />
+        </button>
       </section>
-    </div>
+    </main>
   );
 }
 
@@ -11042,6 +11099,8 @@ function SafetyLocationPicker({
   linkedLocationLabel,
   watchedLocation,
   deviceLocationAvailable,
+  deviceLocationPending,
+  deviceLocationError,
   onLeaveLinkedLocation,
   onSelectLocation,
   onUseDeviceLocation
@@ -11052,6 +11111,8 @@ function SafetyLocationPicker({
   linkedLocationLabel?: string;
   watchedLocation: WatchedSafetyLocation | null;
   deviceLocationAvailable: boolean;
+  deviceLocationPending: boolean;
+  deviceLocationError: string | null;
   onLeaveLinkedLocation: () => void;
   onSelectLocation: (location: WatchedSafetyLocation) => void;
   onUseDeviceLocation: () => void;
@@ -11062,11 +11123,19 @@ function SafetyLocationPicker({
   const [error, setError] = React.useState<string | null>(null);
   const requestRef = React.useRef(0);
 
+  function resetSearch(value = "") {
+    requestRef.current += 1;
+    setItems([]);
+    setError(null);
+    setLoading(false);
+    setQuery(value);
+  }
+
   async function searchPlaces(event: React.FormEvent) {
     event.preventDefault();
     const normalized = query.trim();
-    if (normalized.length < 2) {
-      setError("Napište alespoň dva znaky názvu obce nebo místa.");
+    if (normalized.length < 3) {
+      setError("Napište alespoň tři znaky. U krátkého názvu doplňte okres.");
       return;
     }
     const requestId = requestRef.current + 1;
@@ -11110,18 +11179,31 @@ function SafetyLocationPicker({
             Běžná oblast
           </button>
         ) : (
-          <button className="mini-button" onClick={onUseDeviceLocation} type="button">
-            <Crosshair size={14} /> Moje poloha
+          <button
+            className="mini-button"
+            disabled={deviceLocationPending}
+            onClick={() => {
+              resetSearch();
+              onUseDeviceLocation();
+            }}
+            type="button"
+          >
+            <Crosshair size={14} /> {deviceLocationPending ? "Zaměřuji polohu…" : "Moje poloha"}
           </button>
         )}
       </div>
+      {!linkedLocationLabel && !watchedLocation && !deviceLocationAvailable && deviceLocationError ? (
+        <div className="safety-location-error" role="status">
+          {deviceLocationError}
+        </div>
+      ) : null}
       <form className="safety-location-search" onSubmit={(event) => void searchPlaces(event)}>
         <label>
           <span className="sr-only">Obec nebo místo</span>
           <input
             autoComplete="address-level2"
             maxLength={120}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => resetSearch(event.target.value)}
             placeholder="Obec nebo místo, například Tábor"
             value={query}
           />
@@ -11142,8 +11224,7 @@ function SafetyLocationPicker({
                   lon: item.center[0],
                   source: "place"
                 });
-                setItems([]);
-                setQuery("");
+                resetSearch();
               }}
               type="button"
             >
@@ -11236,7 +11317,8 @@ export function SafetyAlertBoard({
                     <strong>Doporučení zdroje</strong> {feature.properties.recommendedAction}
                   </p>
                 ) : null}
-                {feature.properties.description && feature.properties.description !== feature.properties.recommendedAction ? (
+                {feature.properties.description &&
+                feature.properties.description !== feature.properties.recommendedAction ? (
                   <p>{feature.properties.description}</p>
                 ) : null}
                 <div className="alert-row-meta">
@@ -26574,7 +26656,6 @@ function clearChatReportDraftSearch(): void {
   window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
 }
 
-registerCopServiceWorker();
 void import("./web-performance")
   .then(({ startWebPerformanceMonitoring }) => startWebPerformanceMonitoring())
   .catch((error: unknown) => {
@@ -26639,6 +26720,7 @@ if (rootElement) {
     window.location.pathname === "/demo/flood-central-bohemia" ||
     window.location.pathname === "/ardos-demo" ||
     window.location.pathname === "/ardos-demo/";
+  if (isXrRoute || isGlobeRoute || isAccountDeletionRoute || isPublicFloodDemoRoute) registerCopServiceWorker();
   const rootWindow = window as Window & { __copWebRoot?: Root };
   const root = rootWindow.__copWebRoot ?? createRoot(rootElement);
   rootWindow.__copWebRoot = root;

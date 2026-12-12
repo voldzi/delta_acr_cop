@@ -357,6 +357,128 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("public entry", () => {
+  function prepareVisitor(session?: Promise<Response>, place?: Promise<Response>) {
+    vi.stubEnv("VITE_COP_AUTH_MODE", "oidc");
+    vi.stubEnv("VITE_COP_BFF_SESSION_ENABLED", "true");
+    vi.stubEnv("VITE_COP_OIDC_ISSUER", "https://auth.example.test/realms/cop");
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/auth/session")) return session ?? new Response(null, { status: 401 });
+      if (url.includes("/api/v1/geocode/search") && place) return place;
+      if (url.includes("/api/v1/map/catalog")) return jsonResponse(testMapCatalogResponse());
+      if (url.includes("/api/v1/map/query")) return jsonResponse(emptyMapQueryResponse([]));
+      if (url.includes("/health/ready")) return jsonResponse({ status: "ok" });
+      return jsonResponse({ items: [] });
+    });
+    const getCurrentPosition = vi.fn((_success: PositionCallback, error: PositionErrorCallback) =>
+      error({ code: 1 } as GeolocationPositionError)
+    );
+    Object.defineProperty(navigator, "geolocation", { configurable: true, value: { getCurrentPosition } });
+    vi.stubGlobal("fetch", fetchMock);
+    return {
+      getCurrentPosition,
+      requests: () => fetchMock.mock.calls.map(([url]) => new URL(String(url), window.location.href).pathname)
+    };
+  }
+
+  it("waits for a choice through session hydration without mounting a map or starting live traffic", async () => {
+    let finish!: (response: Response) => void;
+    const { getCurrentPosition, requests } = prepareVisitor(new Promise((resolve) => (finish = resolve)));
+    render(<App />);
+    const intro = screen.getByRole("dialog", { name: "Co právě potřebujete?" });
+    expect(screen.queryByTestId("cop-map")).toBeNull();
+    await act(async () => finish(new Response(null, { status: 401 })));
+    expect(screen.getByRole("dialog")).toBe(intro);
+    expect(requests()).toEqual(["/api/v1/auth/session"]);
+    expect(getCurrentPosition).not.toHaveBeenCalled();
+    fireEvent.click(within(intro).getByRole("button", { name: "Prohlédnout celou mapu" }));
+    await screen.findByTestId("cop-map");
+    await waitFor(() => expect(requests()).toContain("/api/v1/cop/tracks"));
+    expect(requests().filter((path) => path === "/api/v1/map/catalog")).toHaveLength(1);
+    expect(requests()).not.toContain("/api/v1/routing/profiles");
+    expect(getCurrentPosition).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem("cop.public-welcome.v1")).toBe("dismissed");
+  });
+
+  it("supports entering a town without GPS and ignores an earlier search after an edit", async () => {
+    let finish!: (response: Response) => void;
+    const { getCurrentPosition, requests } = prepareVisitor(undefined, new Promise((resolve) => (finish = resolve)));
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Výstrahy pro obec/u }));
+    const input = await screen.findByRole("textbox", { name: "Obec nebo místo" });
+    fireEvent.change(input, { target: { value: "Aš" } });
+    fireEvent.click(screen.getByRole("button", { name: "Vyhledat" }));
+    expect(screen.getByText(/Napište alespoň tři znaky/u)).toBeTruthy();
+    expect(requests()).not.toContain("/api/v1/geocode/search");
+    fireEvent.change(input, { target: { value: "Tábor" } });
+    fireEvent.click(screen.getByRole("button", { name: "Vyhledat" }));
+    expect(requests()).toContain("/api/v1/geocode/search");
+    fireEvent.change(input, { target: { value: "Brno" } });
+    await act(async () => finish(jsonResponse({ items: [{ id: "old", displayName: "Tábor", center: [14, 49] }] })));
+    expect(screen.queryByText("Tábor")).toBeNull();
+    expect(getCurrentPosition).not.toHaveBeenCalled();
+  });
+
+  it("keeps the chosen town workspace when the session check finishes late", async () => {
+    let finish!: (response: Response) => void;
+    const { getCurrentPosition, requests } = prepareVisitor(new Promise((resolve) => (finish = resolve)));
+    window.localStorage.setItem("cop.user.preferences.v1.anonymous", JSON.stringify({ activeWorkspace: "map" }));
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /Výstrahy pro obec/u }));
+    const input = await screen.findByRole("textbox", { name: "Obec nebo místo" });
+    fireEvent.change(input, { target: { value: "Brno" } });
+    await act(async () => finish(new Response(null, { status: 401 })));
+    expect(screen.getByDisplayValue("Brno")).toBe(input);
+    expect(requests().filter((path) => path === "/api/v1/map/catalog")).toHaveLength(1);
+    expect(getCurrentPosition).not.toHaveBeenCalled();
+  });
+
+  it("does not ask for GPS again when returning with a saved town", async () => {
+    const { getCurrentPosition } = prepareVisitor();
+    window.localStorage.setItem("cop.public-welcome.v1", "dismissed");
+    writeWatchedSafetyLocation({ label: "Tábor", lat: 49, lon: 14, source: "place" }, "anonymous");
+    render(<App />);
+    await screen.findByTestId("cop-map");
+    expect(screen.getByRole("button", { name: /Zobrazit výstrahy v okolí.*Tábor/u })).toBeTruthy();
+    expect(getCurrentPosition).not.toHaveBeenCalled();
+  });
+
+  it("asks for location once on explicit choice and offers a town if permission is denied", async () => {
+    const { getCurrentPosition } = prepareVisitor();
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Situace kolem mě/u }));
+    expect(await screen.findByText(/Přístup k poloze je zakázaný.*vyhledat obec/u)).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Obec nebo místo" })).toBeTruthy();
+    expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps reports behind sign-in", async () => {
+    const { getCurrentPosition } = prepareVisitor();
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Podat hlášení/u }));
+    expect(await screen.findByText("Přihlaste se pro vložení hlášení")).toBeTruthy();
+    expect(getCurrentPosition).not.toHaveBeenCalled();
+  });
+
+  it("opens the dashboard after an authenticated session is restored", async () => {
+    const { requests } = prepareVisitor(
+      Promise.resolve(
+        jsonResponse({
+          authenticated: true,
+          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+          profile: { subjectId: "operator-test", username: "operator" }
+        })
+      )
+    );
+    render(<App />);
+    await screen.findByTestId("cop-map");
+    expect(screen.queryByText("Co právě potřebujete?")).toBeNull();
+    expect(requests()).toContain("/api/v1/routing/profiles");
+    expect(requests()).toContain("/api/v1/me/preferences");
+  });
+});
+
 describe("COP web dashboard", () => {
   it("keeps the web chat engine mounted but hidden for native call actions", () => {
     expect(hostMessagingSurfaceForNativeCall()).toEqual({
@@ -1062,6 +1184,7 @@ describe("COP web dashboard", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Prohlédnout celou mapu" }));
 
     await waitFor(() =>
       expect(screen.getByTestId("cop-map").getAttribute("data-map-layer-label")).toBe("žádná vrstva")

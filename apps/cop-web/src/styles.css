@@ -464,6 +464,8 @@ h1 {
 
 .safety-location-card {
   display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
   gap: 12px;
   padding: 14px;
   border: 1px solid var(--border);
@@ -497,10 +499,18 @@ h1 {
 
 .safety-location-search label {
   flex: 1;
+  min-width: 0;
 }
 
 .safety-location-search input {
   width: 100%;
+  min-height: 44px;
+  font-size: 1rem;
+}
+
+.safety-location-card .mini-button,
+.safety-location-results button {
+  min-height: 44px;
 }
 
 .safety-location-results {
@@ -522,8 +532,9 @@ h1 {
 }
 
 .safety-location-error {
-  color: var(--red);
-  font-size: 0.82rem;
+  color: #ffb6ac;
+  font-size: 0.9rem;
+  line-height: 1.45;
 }
 
 @media (max-width: 600px) {
@@ -12208,15 +12219,24 @@ dd {
   z-index: 1200;
   display: grid;
   place-items: center;
-  padding: 24px;
-  background: radial-gradient(circle at 50% 18%, rgb(26 73 95 / 45%), transparent 45%), rgb(3 12 19 / 86%);
-  backdrop-filter: blur(12px);
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  padding: max(14px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px))
+    max(14px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+  background:
+    radial-gradient(ellipse at 50% 30%, rgb(35 105 121 / 38%), transparent 65%),
+    linear-gradient(rgb(120 205 220 / 4%) 1px, transparent 1px) center / 48px 48px,
+    linear-gradient(90deg, rgb(120 205 220 / 4%) 1px, transparent 1px) center / 48px 48px,
+    #06141e;
 }
 
 .public-welcome {
   position: relative;
   width: min(100%, 540px);
-  padding: 34px;
+  max-height: 100%;
+  padding: clamp(18px, 4vw, 32px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
   color: #eff8fb;
   text-align: center;
   background: linear-gradient(160deg, rgb(14 35 47 / 98%), rgb(7 22 32 / 98%));
@@ -12230,8 +12250,8 @@ dd {
   top: 14px;
   right: 14px;
   display: grid;
-  width: 42px;
-  height: 42px;
+  width: 44px;
+  height: 44px;
   color: #c9dce4;
   cursor: pointer;
   background: transparent;
@@ -12246,34 +12266,39 @@ dd {
   background: rgb(255 255 255 / 10%);
 }
 
-.public-welcome-logo {
-  width: 58px;
-  height: 58px;
-  margin-bottom: 15px;
-}
-
-.public-welcome-kicker {
-  display: block;
-  margin-bottom: 8px;
+.public-welcome-brand {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding-right: 44px;
+  margin-bottom: 22px;
   color: #78d4e3;
-  font-size: 0.78rem;
+  font-size: 0.82rem;
   font-weight: 750;
+  text-align: left;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
+.public-welcome-logo {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+}
+
 .public-welcome h2 {
   margin: 0;
-  font-size: clamp(1.8rem, 5vw, 2.55rem);
-  letter-spacing: -0.045em;
+  font-size: clamp(1.45rem, 6.7vw, 2rem);
+  text-align: left;
+  letter-spacing: -0.035em;
 }
 
 .public-welcome > p:not(.public-welcome-emergency) {
-  max-width: 430px;
-  margin: 12px auto 25px;
+  margin: 8px 0 22px;
   color: #b9cbd3;
-  font-size: 1rem;
-  line-height: 1.55;
+  font-size: 0.96rem;
+  text-align: left;
+  line-height: 1.45;
 }
 
 .public-welcome-actions {
@@ -12283,11 +12308,11 @@ dd {
 
 .public-welcome-action {
   display: grid;
-  grid-template-columns: 28px 1fr 20px;
+  grid-template-columns: 26px minmax(0, 1fr) 20px;
   gap: 13px;
   align-items: center;
-  min-height: 76px;
-  padding: 14px 16px;
+  min-height: 72px;
+  padding: 12px 16px;
   color: #eaf4f8;
   text-align: left;
   cursor: pointer;
@@ -12300,6 +12325,11 @@ dd {
   color: #06202a;
   background: #72d2df;
   border-color: #9ae8f1;
+}
+
+.public-welcome button:focus-visible {
+  outline: 2px solid #e8fbff;
+  outline-offset: 3px;
 }
 
 .public-welcome-action:hover,
@@ -12319,13 +12349,14 @@ dd {
 
 .public-welcome-action small {
   color: inherit;
-  font-size: 0.8rem;
+  font-size: 0.875rem;
   line-height: 1.35;
-  opacity: 0.77;
+  opacity: 0.86;
 }
 
 .public-welcome-map {
-  margin-top: 18px;
+  min-height: 44px;
+  margin-top: 10px;
   padding: 10px 16px;
   color: #bee1e8;
   cursor: pointer;
@@ -12337,34 +12368,32 @@ dd {
 }
 
 .public-welcome-emergency {
-  margin: 18px 0 0;
-  color: #f2b6b6;
-  font-size: 0.78rem;
+  margin: 12px 0 0;
+  padding-top: 16px;
+  border-top: 1px solid rgb(177 216 227 / 16%);
+  color: #ffd2ca;
+  font-size: 0.875rem;
   line-height: 1.45;
 }
 
-@media (max-width: 600px) {
-  .public-welcome-backdrop {
-    align-items: end;
+@media (max-width: 480px), (max-height: 640px) {
+  .public-welcome-brand {
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+
+  .public-welcome-action {
+    gap: 8px;
     padding: 10px;
-    backdrop-filter: none;
-  }
-
-  .public-welcome {
-    max-height: calc(100dvh - 20px);
-    padding: 27px 18px 20px;
-    overflow: auto;
-    border-radius: 21px;
-  }
-
-  .public-welcome-logo {
-    width: 48px;
-    height: 48px;
-    margin-bottom: 10px;
   }
 
   .public-welcome > p:not(.public-welcome-emergency) {
-    margin-bottom: 18px;
+    margin-bottom: 14px;
+  }
+
+  .public-welcome-emergency {
+    margin-top: 6px;
+    padding-top: 10px;
   }
 }
 
