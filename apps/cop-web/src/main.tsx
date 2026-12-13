@@ -290,16 +290,17 @@ import {
 } from "./refresh-config";
 import { buildMapSearchResults, buildPlaceSearchResults, type MapSearchResult } from "./map-search";
 import { buildCopMapShareUrl, decodeCopMapShareSearch } from "./map-share-state";
+import {
+  createRerouteGate,
+  guideFor,
+  signalTimeoutMs,
+  usableNavigationFix,
+  type NavigationProgress
+} from "./navigation-guidance";
 import { createNavigationAuthority } from "./navigation-authority";
+import { applyChatSummaryPayload, applyChatUnreadPayload, applyChatVoiceCallPayload } from "@cop/messaging/runtime";
 import {
-  applyChatSummaryPayload,
-  applyChatUnreadPayload,
-  applyChatVoiceCallPayload,
-  readStoredChatSummarySnapshot
-} from "@cop/messaging/runtime";
-import {
-  chatUnreadStorageKey,
-  chatVoiceCallStorageKey,
+  chatBridgeMessageTypes,
   copReportDraftSearchParams,
   decodeChatCenterLocation,
   decodeChatCurrentLocationRequest,
@@ -700,19 +701,7 @@ interface NavigationRouteCacheState {
   updatedAt?: string;
 }
 
-interface NavigationProgress {
-  arrived?: boolean;
-  distanceToNextPointM?: number;
-  nearestIndex?: number;
-  nextIndex?: number;
-  offRouteM?: number;
-  remainingDistanceM?: number;
-  routeBearingDeg?: number;
-  totalDistanceM?: number;
-  traveledDistanceM?: number;
-}
-
-type NavigationRouteStateKind = "arrived" | "off-route" | "tracking";
+type NavigationRouteStateKind = "waiting" | "arrived" | "off-route" | "tracking";
 
 interface NavigationRouteState {
   canReroute: boolean;
@@ -722,6 +711,7 @@ interface NavigationRouteState {
 }
 
 interface NavigationSession {
+  ownerScope?: string;
   cache: NavigationRouteCacheState;
   id: string;
   mapMode: NavigationMapMode;
@@ -738,7 +728,6 @@ interface StoredNavigationSession {
   id: string;
   profile: NavigationProfile;
   route: RoutingRouteResponse;
-  routeCoordinates: Array<[number, number]>;
   routeSummary: string;
   startedAt: string;
   target: EmergencyRouteTarget;
@@ -746,6 +735,9 @@ interface StoredNavigationSession {
 }
 
 interface NavigationRouteOptions {
+  navigation?: boolean;
+  preserve?: boolean;
+  accept?: () => boolean;
   alternatives?: number;
   avoid?: string[];
   loadingLabel?: string;
@@ -820,7 +812,6 @@ const navigationProfileOptions: NavigationProfileOption[] = [
   }
 ];
 const navigationStorageKey = "cop.navigation.session.v1";
-const navigationArrivalThresholdM = 35;
 const navigationRouteTileZooms = [12, 13, 14, 15, 16] as const;
 const maxNavigationRouteTileUrls = 520;
 const defaultNavigationTileTemplate = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
@@ -1320,6 +1311,15 @@ export function App() {
   );
   const routeRequestIdRef = React.useRef(0);
   const navigationAuthorityRef = React.useRef(createNavigationAuthority());
+  const rerouteGate = React.useRef(createRerouteGate());
+  const latestNavigationFix = React.useRef<UserLocation | null>(null);
+  const cancelNavigationRequest = React.useCallback(() => {
+    navigationAuthorityRef.current.claim("user");
+    routeRequestIdRef.current += 1;
+    latestNavigationFix.current = null;
+    rerouteGate.current = createRerouteGate();
+    setNavigationStarting(false);
+  }, []);
   const userLocationWatchIdRef = React.useRef<number | null>(null);
   const userLocationWatchGenerationRef = React.useRef(0);
   const userLocationFollowEnabledRef = React.useRef(false);
@@ -1365,18 +1365,16 @@ export function App() {
   const [messagingVoiceCallCommand, setMessagingVoiceCallCommand] = React.useState<MessagingVoiceCallCommand | null>(
     null
   );
-  const [messagingSummary, setMessagingSummary] = React.useState<ChatSummaryMessage | null>(() =>
-    hostUsableChatSummary(readStoredChatSummarySnapshot())
-  );
-  const [messagingUnreadCount, setMessagingUnreadCount] = React.useState(() =>
-    hostUnreadCountFromChatSummary(hostUsableChatSummary(readStoredChatSummarySnapshot()))
-  );
+  const [messagingOwner, setMessagingOwner] = React.useState(userStorageScope);
+  const messagingFrameRef = React.useRef<HTMLIFrameElement | null>(null);
+  const [messagingSummary, setMessagingSummary] = React.useState<ChatSummaryMessage | null>(null);
+  const [messagingSync, setMessagingSync] = React.useState<ChatSummaryMessage["syncState"] | null>(null);
+  const [messagingUnreadCount, setMessagingUnreadCount] = React.useState(0);
   const [messagingVoiceCall, setMessagingVoiceCall] = React.useState<ChatVoiceCallMessage | null>(null);
   const [sharedLiveLocations, setSharedLiveLocations] = React.useState<ChatLiveLocationPayload[]>([]);
   const messagingSelectionNonceRef = React.useRef(0);
   const messagingTransitShareNonceRef = React.useRef(0);
   const messagingVoiceCallCommandNonceRef = React.useRef(0);
-  const notifiedVoiceCallIdsRef = React.useRef(new Set<string>());
   const initialMapFeatureFocusRef = React.useRef(initialMapFocus);
   const catalogSelectionInitializedRef = React.useRef(
     hasRestorableCatalogLayerSelection(initialSharedMap?.catalogLayerIds ?? initialPreferences.catalogLayerIds)
@@ -1483,21 +1481,19 @@ export function App() {
   }, [mapCatalog]);
 
   React.useEffect(() => {
+    let newestSummary = 0;
     const applySummary = (value: unknown) =>
       applyChatSummaryPayload(value, (summary) => {
+        const now = Date.now();
+        if (summary.at < newestSummary || summary.at > now + 1000 || now - summary.at > chatSummaryHostMaxAgeMs) return;
+        newestSummary = summary.at;
+        setMessagingSync(summary.syncState);
         const usableSummary = hostUsableChatSummary(summary);
         setMessagingSummary(usableSummary);
         setMessagingUnreadCount(hostUnreadCountFromChatSummary(usableSummary));
       });
     const applyUnread = (value: unknown) => applyChatUnreadPayload(value, setMessagingUnreadCount);
     const applyVoiceCall = (value: unknown) => applyChatVoiceCallPayload(value, (call) => setMessagingVoiceCall(call));
-    const hydrateStoredUnread = () => {
-      const summary = hostUsableChatSummary(readStoredChatSummarySnapshot());
-      if (summary) {
-        setMessagingSummary(summary);
-        setMessagingUnreadCount(hostUnreadCountFromChatSummary(summary));
-      }
-    };
     const handleChatMessage = (event: MessageEvent) => {
       if (
         event.origin !== window.location.origin ||
@@ -1508,6 +1504,17 @@ export function App() {
         return;
       }
       const data = event.data as { count?: unknown; lat?: unknown; lon?: unknown; type?: unknown };
+      // A storage event or another tab cannot prove which account owns a room.
+      // Only the active embedded runtime can choose an unread room or present a call.
+      if (
+        (data.type === chatBridgeMessageTypes.summary ||
+          data.type === chatBridgeMessageTypes.unread ||
+          data.type === chatBridgeMessageTypes.voiceCall ||
+          data.type === chatBridgeMessageTypes.voiceCallCommandAcknowledgement ||
+          data.type === chatBridgeMessageTypes.liveLocations) &&
+        (!event.source || event.source !== messagingFrameRef.current?.contentWindow)
+      )
+        return;
       if (applySummary(data)) {
         return;
       }
@@ -1598,6 +1605,8 @@ export function App() {
             setPendingRouteTarget(null);
             setEmergencyRoute(null);
             setEmergencyRouteTarget(null);
+            cancelNavigationRequest();
+            writeStoredNavigationSession(null, userStorageScope);
             setNavigationSession(null);
             setEmergencyRouteStatus("idle");
             setEmergencyRouteMessage(null);
@@ -1608,6 +1617,8 @@ export function App() {
           setPendingRouteTarget(null);
           setEmergencyRoute(null);
           setEmergencyRouteTarget(null);
+          cancelNavigationRequest();
+          writeStoredNavigationSession(null, userStorageScope);
           setNavigationSession(null);
           setEmergencyRouteStatus("idle");
           setEmergencyRouteMessage(null);
@@ -1615,43 +1626,21 @@ export function App() {
         setFocusViewRequest((current) => current + 1);
       }
     };
-    const handleChatStorage = (event: StorageEvent) => {
-      if ((event.key !== chatUnreadStorageKey && event.key !== chatVoiceCallStorageKey) || !event.newValue) {
-        return;
-      }
-      try {
-        const payload = JSON.parse(event.newValue) as unknown;
-        if (event.key === chatVoiceCallStorageKey) {
-          applyVoiceCall(payload);
-        } else if (!applySummary(payload)) {
-          applyUnread(payload);
-        }
-      } catch {
-        // Ignore malformed external values.
-      }
-    };
-    let channel: BroadcastChannel | null = null;
-    if (typeof BroadcastChannel !== "undefined") {
-      try {
-        channel = new BroadcastChannel("cop-chat");
-        channel.addEventListener("message", (event) => {
-          if (!applySummary(event.data) && !applyVoiceCall(event.data)) {
-            applyUnread(event.data);
-          }
-        });
-      } catch {
-        channel = null;
-      }
-    }
-    hydrateStoredUnread();
     window.addEventListener("message", handleChatMessage);
-    window.addEventListener("storage", handleChatStorage);
-    return () => {
-      channel?.close();
-      window.removeEventListener("message", handleChatMessage);
-      window.removeEventListener("storage", handleChatStorage);
-    };
-  }, []);
+    return () => window.removeEventListener("message", handleChatMessage);
+  }, [userStorageScope]);
+
+  React.useEffect(() => {
+    if (!messagingSummary?.at) return;
+    const timer = window.setTimeout(
+      () => {
+        setMessagingSummary(null);
+        setMessagingUnreadCount(0);
+      },
+      Math.max(0, messagingSummary.at + chatSummaryHostMaxAgeMs - Date.now())
+    );
+    return () => window.clearTimeout(timer);
+  }, [messagingSummary?.at]);
 
   React.useEffect(() => {
     updateApplicationBadge(messagingUnreadCount);
@@ -1913,19 +1902,18 @@ export function App() {
   }, [mapCatalog, pendingMapFocusNonce]);
 
   React.useEffect(() => {
-    if (messagingRuntimeEnabled) {
-      setMessagingFrameMounted(true);
-      return;
-    }
-    setMessagingOpen(false);
-    setMessagingFrameMounted(false);
+    setMessagingOwner(userStorageScope);
+    setMessagingFrameMounted(messagingRuntimeEnabled);
+    if (!messagingRuntimeEnabled) setMessagingOpen(false);
+    setSharedLiveLocations([]);
+    setMessagingSync(null);
     setMessagingSelection(null);
     setMessagingTransitShare(null);
     setMessagingVoiceCallCommand(null);
     setMessagingSummary(null);
     setMessagingUnreadCount(0);
     setMessagingVoiceCall(null);
-  }, [messagingRuntimeEnabled]);
+  }, [messagingRuntimeEnabled, userStorageScope]);
 
   const refreshWebPushState = React.useCallback(async () => {
     try {
@@ -2076,6 +2064,7 @@ export function App() {
   }, [awaitingPublicChoice]);
 
   React.useEffect(() => {
+    cancelNavigationRequest();
     const storedSession = readStoredNavigationSession(userStorageScope);
     setNavigationSession(storedSession);
     setEmergencyRoute(storedSession?.route ?? null);
@@ -2085,8 +2074,10 @@ export function App() {
   }, [userStorageScope]);
 
   React.useEffect(() => {
-    writeStoredNavigationSession(navigationSession, userStorageScope);
-  }, [navigationSession, userStorageScope]);
+    if (navigationSession && navigationSession.ownerScope === userStorageScope) {
+      writeStoredNavigationSession(navigationSession, userStorageScope);
+    }
+  }, [navigationSession?.route, userStorageScope]);
 
   React.useEffect(() => {
     if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
@@ -2104,57 +2095,6 @@ export function App() {
     navigator.serviceWorker.addEventListener("message", handleServiceWorkerMessage);
     return () => navigator.serviceWorker.removeEventListener("message", handleServiceWorkerMessage);
   }, []);
-
-  React.useEffect(() => {
-    if (!navigationSession || typeof navigator === "undefined" || !navigator.geolocation?.watchPosition) {
-      return;
-    }
-    const watchId = navigator.geolocation.watchPosition(
-      (position) => {
-        const location: UserLocation = {
-          accuracyM: position.coords.accuracy,
-          lat: position.coords.latitude,
-          lon: position.coords.longitude,
-          updatedAt: new Date().toISOString()
-        };
-        if (!isValidMapPoint(location)) {
-          return;
-        }
-        const progress = navigationProgressForLocation(location, navigationSession.routeCoordinates);
-        setUserLocation(location);
-        setNavigationSession((current) => (current?.id === navigationSession.id ? { ...current, progress } : current));
-        if (navigationSession.mapMode !== "overview") {
-          setMapView({
-            bearing: navigationSession.mapMode === "route-up" ? (progress.routeBearingDeg ?? 0) : 0,
-            center: [location.lon, location.lat],
-            pitch: navigationSession.mapMode === "route-up" ? 42 : 0,
-            zoom: Math.max(mapView?.zoom ?? 0, navigationSession.profile === "walking" ? 17 : 16)
-          });
-          setFocusViewRequest((current) => current + 1);
-        }
-      },
-      (error) => {
-        setNavigationSession((current) =>
-          current?.id === navigationSession.id
-            ? {
-                ...current,
-                cache: {
-                  ...current.cache,
-                  kind: current.cache.kind === "ready" ? current.cache.kind : current.cache.kind,
-                  message: error.message || current.cache.message
-                }
-              }
-            : current
-        );
-      },
-      {
-        enableHighAccuracy: true,
-        maximumAge: 5_000,
-        timeout: 15_000
-      }
-    );
-    return () => navigator.geolocation.clearWatch?.(watchId);
-  }, [mapView?.zoom, navigationSession?.id, navigationSession?.mapMode, navigationSession?.profile]);
 
   const handleEnableWebPush = React.useCallback(async () => {
     if (!authenticatedSessionActive || !authToken) {
@@ -5883,7 +5823,7 @@ export function App() {
       }
       const requestId = routeRequestIdRef.current + 1;
       routeRequestIdRef.current = requestId;
-      setEmergencyRoute(null);
+      if (!options.preserve) setEmergencyRoute(null);
       setSelectedEmergencyRouteInfo(null);
       setEmergencyRouteTarget(normalizedTarget);
       setEmergencyRouteStatus("loading");
@@ -5903,6 +5843,7 @@ export function App() {
             lon: location.lon
           },
           includeSteps: true,
+          ...(options.navigation ? { includeRoadAttributes: true } : {}),
           profileId,
           to: {
             ...(normalizedTarget.label ? { label: normalizedTarget.label } : {}),
@@ -5912,6 +5853,17 @@ export function App() {
         });
         if (routeRequestIdRef.current !== requestId) {
           return null;
+        }
+        if (options.accept && !options.accept()) {
+          setEmergencyRouteStatus("ready");
+          setEmergencyRouteMessage(navigationSessionRef.current?.routeSummary ?? null);
+          return null;
+        }
+        if (options.navigation && !guideFor(response)) {
+          const error = "Trasa a její pokyny nemají společnou geometrii. Zkuste přepočítat trasu.";
+          setEmergencyRouteStatus(options.preserve ? "ready" : "error");
+          setEmergencyRouteMessage(error);
+          return { error };
         }
         setEmergencyRoute(response);
         setEmergencyRouteTarget(normalizedTarget);
@@ -5926,7 +5878,7 @@ export function App() {
           return null;
         }
         const message = routeFailureMessage(error);
-        setEmergencyRouteStatus("error");
+        setEmergencyRouteStatus(options.preserve ? "ready" : "error");
         setEmergencyRouteMessage(message);
         setLocationStatus(message);
         return { error: message };
@@ -6244,7 +6196,7 @@ export function App() {
         ? ([location.lon, location.lat] as [number, number])
         : (session.routeCoordinates[0] ?? [session.target.lon, session.target.lat]);
       const routeBearing = location
-        ? navigationProgressForLocation(location, session.routeCoordinates).routeBearingDeg
+        ? (session.progress.routeBearingDeg ?? routeInitialBearing(session.routeCoordinates))
         : routeInitialBearing(session.routeCoordinates);
       setMapView({
         bearing: session.mapMode === "route-up" ? (routeBearing ?? 0) : 0,
@@ -6258,8 +6210,25 @@ export function App() {
   );
 
   const startNavigationToTarget = React.useCallback(
-    async (target: EmergencyRouteTarget, profile: NavigationProfile) => {
-      const navigationTicket = navigationAuthorityRef.current.claim("selection");
+    async (target: EmergencyRouteTarget, profile: NavigationProfile, automaticFix?: UserLocation) => {
+      const previousSession = navigationSessionRef.current;
+      const navigationTicket = navigationAuthorityRef.current.claim(automaticFix ? "automatic" : "selection");
+      const walking = isWalkingNavigationProfile(profile);
+      const accept = () => {
+        if (!navigationAuthorityRef.current.isCurrent(navigationTicket)) return false;
+        if (!automaticFix) return true;
+        const last = latestNavigationFix.current;
+        const current = navigationSessionRef.current;
+        return (
+          !!last &&
+          !!current &&
+          current.id === previousSession?.id &&
+          navigator.onLine !== false &&
+          usableNavigationFix(last, Date.now(), walking) &&
+          !current.progress.signalLost &&
+          (current.progress.offRouteM ?? 0) > navigationOffRouteThreshold(profile)
+        );
+      };
       const normalizedTarget = normalizeEmergencyRouteTarget(target);
       if (!normalizedTarget) {
         setNavigationStartError("Navigaci nelze spustit, protože zvolený cíl nemá platné souřadnice.");
@@ -6269,8 +6238,15 @@ export function App() {
       setNavigationStartError(null);
       let resolvedLocation = false;
       try {
-        const location = userLocation ?? (await readCurrentUserLocation());
+        const cached = previousSession ? latestNavigationFix.current : userLocation;
+        const location =
+          automaticFix ??
+          (cached && usableNavigationFix(cached, Date.now(), walking) ? cached : await readCurrentUserLocation());
         if (!navigationAuthorityRef.current.isCurrent(navigationTicket)) return;
+        if (!usableNavigationFix(location, Date.now(), walking)) {
+          setNavigationStartError("Čekám na přesnější polohu GPS. Zkuste to znovu za chvíli.");
+          return;
+        }
         resolvedLocation = true;
         setUserLocation(location);
         setFocusUserLocationRequest((current) => current + 1);
@@ -6278,12 +6254,15 @@ export function App() {
         const profileOption =
           navigationProfileOptions.find((option) => option.id === profile) ?? navigationProfileOptions[0]!;
         const result = await runEmergencyRouteFromLocation(location, normalizedTarget, {
+          accept,
+          navigation: true,
+          preserve: !!previousSession,
           avoid: routingAvoidForProfile(profileOption.routeProfileId),
           loadingLabel: `Počítám navigaci (${profileOption.label}) k cíli ${normalizedTarget.label ?? "vybraný bod"}...`,
           profileId: profileOption.routeProfileId,
           summaryLabel: navigationProfileLabel(profile)
         });
-        if (!navigationAuthorityRef.current.isCurrent(navigationTicket)) return;
+        if (!accept()) return;
         if (!result || "error" in result) {
           setNavigationStartError(result?.error ?? "Navigaci se nepodařilo připravit.");
           return;
@@ -6300,11 +6279,18 @@ export function App() {
           navigationProfileLabel(profile),
           response
         );
-        const progress = navigationProgressForLocation(location, routeCoordinates);
+        const fix = latestNavigationFix.current;
+        const start = fix && Date.parse(fix.updatedAt) > Date.parse(location.updatedAt) ? fix : location;
+        const progress = usableNavigationFix(start, Date.now(), walking)
+          ? guideFor(response)!.locate(start)
+          : { signalLost: true };
+        latestNavigationFix.current = progress.signalLost ? null : start;
+        if (!automaticFix) rerouteGate.current = createRerouteGate();
         const session: NavigationSession = {
+          ownerScope: userStorageScope,
           cache: { cached: 0, failed: 0, kind: "idle", total: 0 },
           id: createNavigationSessionId(),
-          mapMode: "route-up",
+          mapMode: previousSession?.mapMode ?? "route-up",
           profile,
           progress,
           route: response,
@@ -6313,12 +6299,14 @@ export function App() {
           startedAt: new Date().toISOString(),
           target: normalizedTarget
         };
-        setActiveWorkspace("map");
-        setNavigationDraftTarget(null);
+        if (!automaticFix) {
+          setActiveWorkspace("map");
+          setNavigationDraftTarget(null);
+          setNavigationPanelExpanded(!mobileSheetViewport);
+          setMobileSheet(null);
+        }
         setNavigationSession(session);
-        setNavigationPanelExpanded(!mobileSheetViewport);
-        setMobileSheet(null);
-        focusMapForNavigation(session, location);
+        focusMapForNavigation(session, start);
         const tileUrls = navigationRouteTileUrls(routeCoordinates);
         if (tileUrls.length === 0) {
           setNavigationSession((current) =>
@@ -6369,8 +6357,129 @@ export function App() {
         if (navigationAuthorityRef.current.isCurrent(navigationTicket)) setNavigationStarting(false);
       }
     },
-    [focusDefaultMapCenter, focusMapForNavigation, mobileSheetViewport, runEmergencyRouteFromLocation, userLocation]
+    [
+      focusDefaultMapCenter,
+      focusMapForNavigation,
+      mobileSheetViewport,
+      runEmergencyRouteFromLocation,
+      userLocation,
+      userStorageScope
+    ]
   );
+
+  const followNavigation = useEventCallback((id: string, fix: UserLocation) => {
+    const session = navigationSessionRef.current;
+    if (!session || session.id !== id || session.ownerScope !== userStorageScope) return;
+    const walking = isWalkingNavigationProfile(session.profile);
+    const last = latestNavigationFix.current;
+    const time = Date.parse(fix.updatedAt);
+    if (last && time <= Date.parse(last.updatedAt)) return;
+    latestNavigationFix.current = fix;
+    const progress = guideFor(session.route)!.locate(fix, session.progress);
+    setUserLocation(fix);
+    setNavigationSession((current) => (current?.id === id ? { ...current, progress } : current));
+    if (
+      session.mapMode !== "overview" &&
+      activeWorkspace === "map" &&
+      documentVisible &&
+      (!last || session.progress.signalLost || Math.abs(last.lat - fix.lat) + Math.abs(last.lon - fix.lon) > 0.00001)
+    ) {
+      setMapView({
+        bearing: session.mapMode === "route-up" ? (progress.routeBearingDeg ?? 0) : 0,
+        center: [fix.lon, fix.lat],
+        pitch: session.mapMode === "route-up" ? 42 : 0,
+        zoom: Math.max(mapView?.zoom ?? 0, walking ? 17 : 16)
+      });
+      setFocusViewRequest((current) => current + 1);
+    }
+    const threshold = navigationOffRouteThreshold(session.profile);
+    const distance = progress.offRouteM ?? 0;
+    if (distance < threshold / 2 && !navigationDraftTarget && !navigationStarting) setNavigationStartError(null);
+    if (
+      rerouteGate.current.sample(
+        time,
+        distance,
+        threshold,
+        fix.accuracyM ?? Infinity,
+        browserOnline &&
+          navigator.onLine !== false &&
+          documentVisible &&
+          activeWorkspace === "map" &&
+          !navigationDraftTarget &&
+          !navigationStarting &&
+          !pendingRouteTarget &&
+          !progress.arrived &&
+          !progress.tunnel &&
+          !session.progress.signalLost &&
+          emergencyRoute === session.route &&
+          emergencyRouteStatus === "ready" &&
+          profileAccessReady
+      )
+    ) {
+      void startNavigationToTarget(session.target, session.profile, fix);
+    }
+  });
+
+  // One watch per route. Camera gestures and rerenders must not restart high accuracy GPS.
+  React.useEffect(() => {
+    if (!navigationSession || navigationSession.ownerScope !== userStorageScope) return;
+    const { id, profile } = navigationSession;
+    let active = true;
+    let timer: number | undefined;
+    let watch: number | undefined;
+    const lost = () => {
+      if (!active) return;
+      latestNavigationFix.current = null;
+      rerouteGate.current.reset();
+      setNavigationSession((current) =>
+        current?.id === id && !current.progress.signalLost
+          ? { ...current, progress: { ...current.progress, signalLost: true } }
+          : current
+      );
+    };
+    const arm = (at: number) => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(lost, Math.max(0, at + signalTimeoutMs - Date.now()));
+    };
+    if (navigationSession.progress.lastFix) arm(navigationSession.progress.lastFix);
+    const checkOnResume = () => {
+      const fix = latestNavigationFix.current;
+      if (!fix || !usableNavigationFix(fix, Date.now(), isWalkingNavigationProfile(profile))) lost();
+    };
+    document.addEventListener("visibilitychange", checkOnResume);
+    try {
+      watch = navigator.geolocation?.watchPosition?.(
+        (position) => {
+          if (!active) return;
+          try {
+            const fix = userLocationFromPosition(position);
+            if (
+              !Number.isFinite(position.timestamp) ||
+              !usableNavigationFix(fix, Date.now(), isWalkingNavigationProfile(profile))
+            ) {
+              lost();
+              return;
+            }
+            if (position.timestamp <= (navigationSessionRef.current?.progress.lastFix ?? 0)) return;
+            arm(position.timestamp);
+            followNavigation(id, fix);
+          } catch {
+            lost();
+          }
+        },
+        lost,
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: signalTimeoutMs }
+      );
+    } catch {
+      lost();
+    }
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", checkOnResume);
+      if (watch !== undefined) navigator.geolocation.clearWatch?.(watch);
+    };
+  }, [navigationSession?.id, userStorageScope, followNavigation]);
 
   const activateEmergencyRouteVariant = React.useCallback(
     (routeId: string) => {
@@ -6389,6 +6498,8 @@ export function App() {
       setEmergencyRouteStatus("ready");
       setEmergencyRouteMessage(summary);
       setLocationStatus(summary);
+      cancelNavigationRequest();
+      writeStoredNavigationSession(null, userStorageScope);
       setNavigationSession(null);
     },
     [emergencyRoute]
@@ -6817,10 +6928,13 @@ export function App() {
       return undefined;
     }
     const stopAttention = startHostIncomingVoiceCallAttention();
-    showHostIncomingVoiceCallNotification(incomingMessagingVoiceCall, notifiedVoiceCallIdsRef.current, () =>
-      answerMessagingVoiceCall(incomingMessagingVoiceCall)
-    );
-    return stopAttention;
+    const notification = showHostIncomingVoiceCallNotification(incomingMessagingVoiceCall, () => {
+      if (hostVisibleChatVoiceCall(incomingMessagingVoiceCall)) openEmbeddedMessagingPanel();
+    });
+    return () => {
+      stopAttention();
+      notification?.close();
+    };
   }, [
     incomingMessagingVoiceCall?.callId,
     incomingMessagingVoiceCall?.phase,
@@ -7765,6 +7879,8 @@ export function App() {
     setEmergencyRoute(null);
     setSelectedEmergencyRouteInfo(null);
     setEmergencyRouteTarget(null);
+    cancelNavigationRequest();
+    writeStoredNavigationSession(null, userStorageScope);
     setNavigationSession(null);
     setEmergencyRouteStatus("idle");
     setEmergencyRouteMessage(null);
@@ -8540,6 +8656,12 @@ export function App() {
                   session={navigationSession}
                   target={navigationSession.target}
                   onClose={() => {
+                    cancelNavigationRequest();
+                    if (navigationStarting) {
+                      setEmergencyRouteStatus("ready");
+                      setEmergencyRouteMessage(navigationSession.routeSummary);
+                    }
+                    writeStoredNavigationSession(null, userStorageScope);
                     setNavigationSession(null);
                     setNavigationPanelExpanded(false);
                     setNavigationDraftTarget(null);
@@ -9427,9 +9549,14 @@ export function App() {
         />
       ) : null}
 
-      {messagingOpen || messagingFrameMounted ? (
+      {messagingOwner === userStorageScope && (messagingOpen || messagingFrameMounted) ? (
         <EmbeddedCopChatPanel
+          key={userStorageScope}
           active={messagingOpen}
+          iframeRef={messagingFrameRef}
+          online={browserOnline}
+          syncState={messagingSync}
+          callPresent={Boolean(visibleMessagingVoiceCall)}
           dockWidth={messagingDockWidth}
           mapView={mapView}
           mediaActive={hostKeepsEmbeddedMediaEngineActive({
@@ -10918,15 +11045,22 @@ function NavigationOverlay({
 }) {
   const instruction = navigationInstruction(session);
   const routeState = navigationRouteState(session, browserOnline);
+  const turnDistance = routeState.kind === "tracking" ? session.progress.distanceToTurnM : undefined;
+  const detail = rerouting ? "Přepočítávám trasu…" : (error ?? routeState.detail);
   return (
     <aside className={clsx("navigation-overlay", expanded ? "expanded" : "collapsed")} aria-label="Navigace">
       <div className="navigation-instruction">
         <div className="navigation-instruction-icon">
-          {session.profile === "walking" ? <Footprints size={24} /> : <Car size={24} />}
+          {isWalkingNavigationProfile(session.profile) ? <Footprints size={24} /> : <Car size={24} />}
         </div>
         <div>
-          <span>{navigationProfileLabel(session.profile)}</span>
-          <strong>{instruction}</strong>
+          <span>
+            {navigationProfileLabel(session.profile)}
+            {turnDistance !== undefined && turnDistance > 6 ? ` · za ${formatNavigationDistance(turnDistance)}` : ""}
+          </span>
+          <strong aria-live="polite" aria-atomic="true">
+            {instruction}
+          </strong>
           <small>{target.label ?? "Vybraný cíl"}</small>
         </div>
         <div className="navigation-header-actions">
@@ -10957,8 +11091,8 @@ function NavigationOverlay({
               <strong>{formatNavigationDistance(session.progress.remainingDistanceM)}</strong>
             </div>
             <div>
-              <span>Další bod</span>
-              <strong>{formatNavigationDistance(session.progress.distanceToNextPointM)}</strong>
+              <span>Další pokyn</span>
+              <strong>{formatNavigationDistance(turnDistance)}</strong>
             </div>
             <div>
               <span>Odchylka</span>
@@ -10969,11 +11103,10 @@ function NavigationOverlay({
               <strong>{formatNavigationRouteCache(session.cache)}</strong>
             </div>
           </div>
-          <div className={clsx("navigation-route-status", routeState.tone)}>
+          <div className={clsx("navigation-route-status", error ? "warn" : routeState.tone)}>
             <span className={clsx("status-dot", routeState.tone)} />
-            <span>{routeState.detail}</span>
+            <span role="status">{detail}</span>
           </div>
-          {error ? <div className="navigation-route-error">{error}</div> : null}
           <div className="navigation-controls">
             <button
               className="mini-button primary-lite"
@@ -11012,8 +11145,14 @@ function NavigationOverlay({
         </>
       ) : (
         <div className={clsx("navigation-compact-status", routeState.tone)}>
-          <span>{formatNavigationDistance(session.progress.remainingDistanceM)} zbývá</span>
-          <span>{formatNavigationDistance(session.progress.distanceToNextPointM)} k dalšímu bodu</span>
+          {routeState.tone === "warn" || rerouting || error ? (
+            <span role="status">{detail}</span>
+          ) : (
+            <span>
+              {formatNavigationDistance(session.progress.remainingDistanceM)} zbývá
+              {session.progress.tunnel ? " · tunel" : ""}
+            </span>
+          )}
           <span className={clsx("status-dot", routeState.tone)} />
         </div>
       )}
@@ -13157,14 +13296,14 @@ export function hostUsableChatSummary(summary: ChatSummaryMessage | null, now = 
   if (!summary) {
     return null;
   }
-  if (!Number.isFinite(summary.totalUnread) || summary.totalUnread <= 0) {
-    return { ...summary, totalUnread: 0, unreadRooms: [] };
-  }
   if (summary.syncState !== "ready") {
     return null;
   }
   if (!Number.isFinite(summary.at) || summary.at > now + 60_000 || now - summary.at > chatSummaryHostMaxAgeMs) {
     return null;
+  }
+  if (!Number.isFinite(summary.totalUnread) || summary.totalUnread <= 0) {
+    return { ...summary, totalUnread: 0, unreadRooms: [] };
   }
   return summary;
 }
@@ -13392,34 +13531,37 @@ function startHostIncomingVoiceCallTone(): () => void {
   }
 }
 
-function showHostIncomingVoiceCallNotification(
+export function showHostIncomingVoiceCallNotification(
   call: ChatVoiceCallMessage,
-  notifiedCallIds: Set<string>,
   onOpen: () => void
-): void {
-  if (
-    typeof window === "undefined" ||
-    !("Notification" in window) ||
-    window.Notification.permission !== "granted" ||
-    notifiedCallIds.has(call.callId)
-  ) {
-    return;
+): Notification | undefined {
+  try {
+    if (!hostIncomingChatVoiceCall(hostVisibleChatVoiceCall(call))) return;
+    if (typeof window === "undefined" || !("Notification" in window) || window.Notification.permission !== "granted")
+      return;
+    const notification = new window.Notification("Příchozí hlasový hovor", {
+      body: "Otevřete COP Chat a zvolte Přijmout nebo Odmítnout.",
+      requireInteraction: true,
+      tag: "cop-voice-call"
+    });
+    notification.onclick = () => {
+      window.focus();
+      onOpen();
+      notification.close();
+    };
+    return notification;
+  } catch {
+    // Mobile browsers can require service-worker notifications even with permission granted.
+    return undefined;
   }
-  notifiedCallIds.add(call.callId);
-  const notification = new window.Notification("Příchozí hlasový hovor", {
-    body: `${call.title ?? "COP Chat"} volá`,
-    requireInteraction: true,
-    tag: `cop-call:${call.roomId}:${call.callId}`
-  });
-  notification.onclick = () => {
-    window.focus();
-    onOpen();
-    notification.close();
-  };
 }
 
 function EmbeddedCopChatPanel({
   active,
+  online,
+  syncState,
+  callPresent,
+  iframeRef,
   dockWidth,
   mapView,
   mediaActive,
@@ -13433,6 +13575,10 @@ function EmbeddedCopChatPanel({
   onDockWidthChange
 }: {
   active: boolean;
+  online: boolean;
+  syncState: ChatSummaryMessage["syncState"] | null;
+  callPresent: boolean;
+  iframeRef: React.RefObject<HTMLIFrameElement | null>;
   dockWidth: number;
   mapView: MapViewState | undefined;
   mediaActive: boolean;
@@ -13445,7 +13591,34 @@ function EmbeddedCopChatPanel({
   onClose: () => void;
   onDockWidthChange: (width: number) => void;
 }) {
-  const iframeRef = React.useRef<HTMLIFrameElement | null>(null);
+  const [retry, setRetry] = React.useState(0);
+  const [slow, setSlow] = React.useState(false);
+  const [failed, setFailed] = React.useState(false);
+  const ready = syncState === "ready";
+  React.useEffect(() => {
+    setSlow(false);
+    if (!active || ready || !online || failed) return;
+    const timer = window.setTimeout(() => {
+      setSlow(true);
+      // An empty document (failed HTML or JS) is safe to retry. Never discard an active composer.
+      try {
+        const root = iframeRef.current?.contentDocument?.getElementById("root");
+        if (!root?.childElementCount && !syncState) setFailed(true);
+      } catch {
+        // The user can still open the standalone chat.
+      }
+    }, 12000);
+    return () => window.clearTimeout(timer);
+  }, [active, ready, online, failed, syncState, retry, iframeRef]);
+  const notice = !online
+    ? "Bez připojení. Doručení zpráv není potvrzené."
+    : failed
+      ? "Chat se nepodařilo načíst."
+      : syncState === "unavailable"
+        ? "Chat je dočasně nedostupný."
+        : slow && !ready
+          ? "Čekám na synchronizaci zpráv. Zkontrolujte přihlášení v chatu."
+          : null;
   const initialSelectedChatIdRef = React.useRef(selection?.id ?? null);
 
   React.useEffect(() => {
@@ -13483,8 +13656,9 @@ function EmbeddedCopChatPanel({
   }, [voiceCallCommand?.nonce]);
 
   React.useEffect(() => {
-    postCurrentLocationToChat();
+    if (active) postCurrentLocationToChat();
   }, [
+    active,
     mapView?.center?.[0],
     mapView?.center?.[1],
     userLocation?.accuracyM,
@@ -13494,9 +13668,10 @@ function EmbeddedCopChatPanel({
   ]);
 
   React.useEffect(() => {
+    let cancelled = false;
     const handleLocationRequest = (event: MessageEvent) => {
       const target = iframeRef.current?.contentWindow;
-      if (event.origin !== window.location.origin || !target || event.source !== target) {
+      if (!active || event.origin !== window.location.origin || !target || event.source !== target) {
         return;
       }
       const request = decodeChatCurrentLocationRequest(event.data);
@@ -13508,12 +13683,19 @@ function EmbeddedCopChatPanel({
         return;
       }
       void readCurrentUserLocation()
-        .then((location) => postCurrentLocationToChat(location, false))
-        .catch(() => postCurrentLocationToChat(null, true));
+        .then((location) => {
+          if (!cancelled && iframeRef.current?.contentWindow === target) postCurrentLocationToChat(location, false);
+        })
+        .catch(() => {
+          if (!cancelled && iframeRef.current?.contentWindow === target) postCurrentLocationToChat(null, true);
+        });
     };
     window.addEventListener("message", handleLocationRequest);
-    return () => window.removeEventListener("message", handleLocationRequest);
-  }, [mapView?.center?.[0], mapView?.center?.[1], userLocation]);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("message", handleLocationRequest);
+    };
+  }, [active, mapView?.center?.[0], mapView?.center?.[1], userLocation]);
 
   function postCurrentLocationToChat(deviceLocation: UserLocation | null = userLocation, allowMapFallback = true) {
     const target = iframeRef.current?.contentWindow;
@@ -13595,6 +13777,7 @@ function EmbeddedCopChatPanel({
   const chatFrameSrc = `/chat/?embedded=1${nativeVoiceMediaOwned ? "&voiceMedia=native" : ""}${chatSelectionQuery}`;
 
   function postPendingChatCommands() {
+    setFailed(false);
     const target = iframeRef.current?.contentWindow;
     if (!target) {
       return;
@@ -13621,7 +13804,7 @@ function EmbeddedCopChatPanel({
         window.location.origin
       );
     }
-    postCurrentLocationToChat();
+    if (active) postCurrentLocationToChat();
   }
 
   return (
@@ -13638,15 +13821,46 @@ function EmbeddedCopChatPanel({
       aria-hidden={!active}
     >
       {pinned ? <div className="messaging-resize-handle" onPointerDown={beginDockResize} /> : null}
-      <div className="embedded-chat-panel-main">
-        {!mobileCompact ? (
+      <div
+        className="embedded-chat-panel-main"
+        style={mobileCompact && notice && !callPresent ? { gridTemplateRows: "auto minmax(0,1fr)" } : undefined}
+      >
+        {!mobileCompact || (notice && !callPresent) ? (
           <header className="embedded-chat-panel-header">
             <div>
-              <small>Chat</small>
-              <strong>Integrovaný COP Chat</strong>
+              {notice && !callPresent ? (
+                <span role="status">{notice}</span>
+              ) : (
+                <>
+                  <small role="status">{ready ? "Chat" : "Načítám zprávy…"}</small>
+                  <strong>Integrovaný COP Chat</strong>
+                </>
+              )}
+              {failed && online && !callPresent && !voiceCallCommand && !transitShare ? (
+                <button
+                  className="mini-button"
+                  type="button"
+                  onClick={() => {
+                    if (iframeRef.current?.contentDocument?.getElementById("root")?.childElementCount) {
+                      setFailed(false);
+                      return;
+                    }
+                    setFailed(false);
+                    setRetry((n) => n + 1);
+                  }}
+                >
+                  Zkusit znovu
+                </button>
+              ) : null}
             </div>
             <div className="embedded-chat-panel-actions">
-              <a className="icon-button" href={chatPath} title="Otevřít chat v samostatném okně">
+              <a
+                className="icon-button"
+                href={chatPath}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Otevřít chat v samostatném okně"
+              >
                 <ExternalLink size={17} />
               </a>
               <button className="icon-button" onClick={onClose} type="button" title="Zavřít chat">
@@ -13656,7 +13870,9 @@ function EmbeddedCopChatPanel({
           </header>
         ) : null}
         <iframe
+          key={retry}
           allow={nativeVoiceMediaOwned ? undefined : "microphone"}
+          onError={() => setFailed(true)}
           ref={iframeRef}
           className="embedded-chat-frame"
           src={chatFrameSrc}
@@ -23597,32 +23813,7 @@ function navigationTargetFromCoordinate(
 }
 
 function routingRouteCoordinates(response: RoutingRouteResponse | null | undefined): Array<[number, number]> {
-  if (!response) {
-    return [];
-  }
-  for (const feature of response.features) {
-    const coordinates = routeLineCoordinatesFromUnknown(feature.geometry);
-    if (coordinates.length >= 2) {
-      return coordinates;
-    }
-  }
-  for (const route of response.routes) {
-    const coordinates = routeCoordinatesFromRecord(route);
-    if (coordinates.length >= 2) {
-      return coordinates;
-    }
-  }
-  return [];
-}
-
-function routeCoordinatesFromRecord(record: Record<string, unknown>): Array<[number, number]> {
-  for (const key of ["geometry", "routeGeometry", "routeShape", "shape", "lineString", "path"]) {
-    const coordinates = routeLineCoordinatesFromUnknown(record[key]);
-    if (coordinates.length >= 2) {
-      return coordinates;
-    }
-  }
-  return Array.isArray(record.coordinates) ? normalizeNavigationCoordinates(record.coordinates) : [];
+  return response ? (guideFor(response)?.coordinates ?? []) : [];
 }
 
 function routeLineCoordinatesFromUnknown(value: unknown, depth = 0): Array<[number, number]> {
@@ -23673,89 +23864,21 @@ function normalizeNavigationCoordinate(value: unknown): [number, number] | null 
   return [clamp(lon, -180, 180), clamp(lat, -90, 90)];
 }
 
-function navigationProgressForLocation(
-  location: UserLocation,
-  coordinates: Array<[number, number]>
-): NavigationProgress {
-  if (coordinates.length < 2) {
-    return {};
-  }
-  const segmentLengths: number[] = [];
-  const cumulativeDistances: number[] = [0];
-  for (let index = 0; index < coordinates.length - 1; index += 1) {
-    const lengthM = distanceMeters(
-      { lat: coordinates[index]![1], lon: coordinates[index]![0] },
-      { lat: coordinates[index + 1]![1], lon: coordinates[index + 1]![0] }
-    );
-    segmentLengths.push(lengthM);
-    cumulativeDistances.push((cumulativeDistances[index] ?? 0) + lengthM);
-  }
-
-  let nearestSegmentIndex = 0;
-  let nearestSegmentProgress = 0;
-  let nearestDistanceM = Number.POSITIVE_INFINITY;
-  for (let index = 0; index < coordinates.length - 1; index += 1) {
-    const projection = projectLocationToRouteSegment(location, coordinates[index]!, coordinates[index + 1]!);
-    if (projection.distanceM < nearestDistanceM) {
-      nearestDistanceM = projection.distanceM;
-      nearestSegmentIndex = index;
-      nearestSegmentProgress = projection.progress;
-    }
-  }
-
-  const totalDistanceM = cumulativeDistances[cumulativeDistances.length - 1] ?? 0;
-  const traveledDistanceM =
-    (cumulativeDistances[nearestSegmentIndex] ?? 0) +
-    (segmentLengths[nearestSegmentIndex] ?? 0) * nearestSegmentProgress;
-  const routeRemainingDistanceM = Math.max(0, totalDistanceM - traveledDistanceM);
-  const nextIndex = Math.min(nearestSegmentIndex + (nearestSegmentProgress > 0.78 ? 2 : 1), coordinates.length - 1);
-  const next = coordinates[nextIndex];
-  const target = coordinates[coordinates.length - 1]!;
-  const distanceToNextPointM = next ? distanceMeters(location, { lat: next[1], lon: next[0] }) : undefined;
-  const distanceToTargetM = distanceMeters(location, { lat: target[1], lon: target[0] });
-  const arrived =
-    routeRemainingDistanceM <= navigationArrivalThresholdM && distanceToTargetM <= navigationArrivalThresholdM;
-  return {
-    arrived,
-    distanceToNextPointM,
-    nearestIndex: nearestSegmentIndex,
-    nextIndex,
-    offRouteM: Number.isFinite(nearestDistanceM) ? nearestDistanceM : undefined,
-    remainingDistanceM: routeRemainingDistanceM + (Number.isFinite(nearestDistanceM) ? nearestDistanceM : 0),
-    routeBearingDeg: arrived || !next ? undefined : bearingDegrees(location, { lat: next[1], lon: next[0] }),
-    totalDistanceM,
-    traveledDistanceM
-  };
-}
-
-function projectLocationToRouteSegment(
-  location: { lat: number; lon: number },
-  start: [number, number],
-  end: [number, number]
-): { distanceM: number; progress: number } {
-  const metersPerDegLat = 111_320;
-  const metersPerDegLon = Math.max(1, Math.cos(degreesToRadians(location.lat)) * metersPerDegLat);
-  const ax = (start[0] - location.lon) * metersPerDegLon;
-  const ay = (start[1] - location.lat) * metersPerDegLat;
-  const bx = (end[0] - location.lon) * metersPerDegLon;
-  const by = (end[1] - location.lat) * metersPerDegLat;
-  const dx = bx - ax;
-  const dy = by - ay;
-  const denominator = dx * dx + dy * dy;
-  const progress = denominator > 0 ? clamp(-(ax * dx + ay * dy) / denominator, 0, 1) : 0;
-  const px = ax + dx * progress;
-  const py = ay + dy * progress;
-  return {
-    distanceM: Math.hypot(px, py),
-    progress
-  };
-}
-
 function navigationOffRouteThreshold(profile: NavigationProfile): number {
-  return profile === "walking" ? 45 : 90;
+  return isWalkingNavigationProfile(profile) ? 45 : 90;
 }
 
 function navigationRouteState(session: NavigationSession, browserOnline: boolean): NavigationRouteState {
+  if (session.progress.signalLost || !session.progress.lastFix) {
+    return {
+      canReroute: browserOnline,
+      detail: session.progress.tunnel
+        ? "Poslední přesná poloha byla v tunelu. Pokyny jsou pozastavené."
+        : "Bez přesné polohy jsou pokyny pozastavené.",
+      kind: "waiting",
+      tone: "warn"
+    };
+  }
   if (session.progress.arrived) {
     return {
       canReroute: false,
@@ -23783,16 +23906,6 @@ function navigationRouteState(session: NavigationSession, browserOnline: boolean
     kind: "tracking",
     tone: browserOnline ? "ok" : "warn"
   };
-}
-
-function distanceMeters(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
-  const earthRadiusM = 6371008.8;
-  const dLat = degreesToRadians(b.lat - a.lat);
-  const dLon = degreesToRadians(b.lon - a.lon);
-  const lat1 = degreesToRadians(a.lat);
-  const lat2 = degreesToRadians(b.lat);
-  const haversine = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
-  return 2 * earthRadiusM * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
 }
 
 function bearingDegrees(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
@@ -23923,41 +24036,13 @@ function normalizeNavigationTileTemplate(value: string | undefined): string {
 }
 
 function navigationInstruction(session: NavigationSession): string {
-  if (session.progress.arrived) {
-    return "Cíl je dosažen";
-  }
-  if (
-    session.progress.offRouteM !== undefined &&
-    session.progress.offRouteM > navigationOffRouteThreshold(session.profile)
-  ) {
-    return "Jste mimo trasu";
-  }
-  if (session.progress.remainingDistanceM !== undefined && session.progress.remainingDistanceM <= 120) {
-    return `Cíl za ${formatNavigationDistance(session.progress.remainingDistanceM)}`;
-  }
-  const primary = session.route.routes[0];
-  const maneuvers = Array.isArray(primary?.maneuvers)
-    ? primary.maneuvers
-    : Array.isArray(primary?.steps)
-      ? primary.steps
-      : Array.isArray(primary?.instructions)
-        ? primary.instructions
-        : [];
-  for (const maneuver of maneuvers) {
-    if (!isRecord(maneuver)) {
-      continue;
-    }
-    const instruction =
-      stringProperty(maneuver.instruction) ??
-      stringProperty(maneuver.text) ??
-      stringProperty(maneuver.message) ??
-      stringProperty(maneuver.name);
-    if (instruction) {
-      return instruction;
-    }
-  }
-  if (session.progress.distanceToNextPointM !== undefined && session.progress.nextIndex !== undefined) {
-    return `Pokračujte ${formatNavigationDistance(session.progress.distanceToNextPointM)} k bodu ${session.progress.nextIndex}`;
+  const { progress } = session;
+  if (progress.signalLost || !progress.lastFix) return "Čekám na přesnou polohu GPS";
+  if (progress.arrived) return "Cíl je dosažen";
+  if ((progress.offRouteM ?? 0) > navigationOffRouteThreshold(session.profile)) return "Jste mimo trasu";
+  if (progress.instruction) return progress.instruction;
+  if (progress.remainingDistanceM !== undefined && progress.remainingDistanceM <= 120) {
+    return `Cíl za ${formatNavigationDistance(progress.remainingDistanceM)}`;
   }
   return "Pokračujte po zobrazené trase";
 }
@@ -24222,16 +24307,15 @@ function readStoredNavigationSession(scope: string | undefined): NavigationSessi
     }
     const target = normalizeEmergencyRouteTarget(value.target as EmergencyRouteTarget | null | undefined);
     const route = isRecord(value.route) ? (value.route as unknown as RoutingRouteResponse) : null;
-    const routeCoordinates = Array.isArray(value.routeCoordinates)
-      ? normalizeNavigationCoordinates(value.routeCoordinates)
-      : routingRouteCoordinates(route);
-    const profile = value.profile === "walking" ? "walking" : value.profile === "car" ? "car" : null;
+    const routeCoordinates = routingRouteCoordinates(route);
+    const profile = navigationProfileOptions.find((option) => option.id === value.profile)?.id;
     if (!target || !route || !profile || routeCoordinates.length < 2 || typeof value.startedAt !== "string") {
       return null;
     }
     return {
       cache: { cached: 0, failed: 0, kind: "idle", total: 0 },
       id: value.id,
+      ownerScope: scope,
       mapMode: "route-up",
       profile,
       progress: {},
@@ -24252,14 +24336,17 @@ function writeStoredNavigationSession(session: NavigationSession | null, scope: 
   }
   const key = scopedNavigationStorageKey(scope);
   if (!session) {
-    window.localStorage.removeItem(key);
+    try {
+      window.localStorage.removeItem(key);
+    } catch {
+      // Storage restrictions must not prevent stopping the GPS watcher.
+    }
     return;
   }
   const stored: StoredNavigationSession = {
     id: session.id,
     profile: session.profile,
     route: session.route,
-    routeCoordinates: session.routeCoordinates,
     routeSummary: session.routeSummary,
     startedAt: session.startedAt,
     target: session.target,
@@ -24269,7 +24356,7 @@ function writeStoredNavigationSession(session: NavigationSession | null, scope: 
     const serialized = JSON.stringify(stored);
     if (serialized.length <= 300_000) {
       window.localStorage.setItem(key, serialized);
-    }
+    } else window.localStorage.removeItem(key);
   } catch {
     // Navigation remains usable even when browser storage refuses the route package.
   }

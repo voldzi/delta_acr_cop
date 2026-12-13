@@ -202,6 +202,27 @@ touto cestou cílem navigace nestane. Toto omezení není ověřením bezpečnos
 trasy ani navigací k evakuaci; samostatné již definované trasy a explicitní
 výběr bodu mají vlastní workflow.
 
+Webová navigace žádá vedle kroků i silniční atributy. Pro každou odpověď
+`navigation-guidance.ts` jednou připraví délky úseků hlavní varianty.
+Pokyny vybírá podle `beginShapeIndex` a polohy na této linii, přednost má
+`instructionLocalized.cs`. Zbývající vzdálenost k pokynu je délka po trase
+v metrech. Příjezd vyžaduje současně blízkost konce linie a koncového bodu.
+Při rozporu kreslené a výpočetní geometrie se navigace nespustí.
+Obnovená relace čeká na novou polohu a používá geometrii uložené odpovědi.
+Změna přiblížení ani rotace nezakládá nové sledování GPS. Jednotlivé
+polohy nevyvolávají zápis celé trasy do úložiště.
+
+Po 15 s bez přesné polohy, při chybě GPS nebo nepřesnosti nad 40 m
+(pěšky 20 m) jsou pokyny pozastavené. Zmínka o poslední poloze v tunelu
+vyžaduje odpovídající variantu, vydání map, směr, platné polootevřené
+intervaly ze SIM a přesnou polohu na příslušném úseku. Čas bez GPS
+neposouvá ukazatel. Přepočet v otevřené mapě vyžaduje připojení a nejméně
+tři přesné odchylky po dobu alespoň 8 s, vždy přes 90 m (pěšky 45 m)
+plus nepřesnost GPS. Mezi automatickými pokusy je minimálně minuta
+a pro další pokus se musí uživatel vrátit na trasu. Při chybě zůstane
+původní linie a možnost ručního přepočtu. Ukončení navigace zneplatní
+rozpracovaný požadavek.
+
 CI po sestavení spouští `check:bundles` a `check:static-runtime`. Rozpočty
 jsou regresní hranice velikosti gzip assetů, nikoli měření reálné rychlosti
 na telefonu nebo důkaz kapacity pro celou ČR.

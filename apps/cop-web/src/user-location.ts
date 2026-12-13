@@ -93,6 +93,6 @@ export function userLocationFromPosition(position: GeolocationPosition): UserLoc
     lat,
     lon,
     speedMps: Number.isFinite(position.coords.speed) ? position.coords.speed : null,
-    updatedAt: new Date().toISOString()
+    updatedAt: new Date(Number.isFinite(position.timestamp) ? position.timestamp : Date.now()).toISOString()
   };
 }

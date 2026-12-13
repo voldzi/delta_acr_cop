@@ -26,6 +26,7 @@ import {
   hostVisibleChatVoiceCall,
   mapBoundsContainedBy,
   notificationEnableAvailable,
+  showHostIncomingVoiceCallNotification,
   pwaVoiceCallUpdateFromServiceWorkerMessage
 } from "./main";
 import { writeCopOfflineSnapshot } from "./pwa-offline";
@@ -2066,6 +2067,16 @@ describe("COP web dashboard", () => {
   });
 
   it("keeps the embedded chat iframe mounted between panel opens", async () => {
+    window.localStorage.setItem(
+      "cop.chat.unread.v1",
+      JSON.stringify(
+        encodeChatSummary({
+          syncState: "ready",
+          totalUnread: 19,
+          unreadRooms: [{ selection: "!other", title: "Other", unreadCount: 19 }]
+        })
+      )
+    );
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/health/ready")) {
@@ -2116,6 +2127,17 @@ describe("COP web dashboard", () => {
       throw new Error("Embedded chat iframe was not mounted.");
     }
     expect(firstFrame.getAttribute("allow")).toBe("microphone");
+    expect(document.querySelector(".nav-unread-badge")).toBeNull();
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: window,
+          origin: window.location.origin,
+          data: encodeChatSummary({ syncState: "ready", totalUnread: 99, unreadRooms: [] })
+        })
+      );
+    });
+    expect(document.querySelector(".nav-unread-badge")).toBeNull();
     expect(firstFrame?.closest("aside")?.getAttribute("aria-hidden")).toBe("true");
     const postMessage = vi.fn();
     Object.defineProperty(firstFrame, "contentWindow", { configurable: true, value: { postMessage } });
@@ -2123,6 +2145,7 @@ describe("COP web dashboard", () => {
     act(() => {
       window.dispatchEvent(
         new MessageEvent("message", {
+          source: (firstFrame as HTMLIFrameElement).contentWindow,
           data: encodeChatSummary({
             syncState: "ready",
             totalUnread: 2,
@@ -2162,6 +2185,38 @@ describe("COP web dashboard", () => {
     const reopenedFrame = document.querySelector("iframe.embedded-chat-frame");
     expect(reopenedFrame).toBe(firstFrame);
     expect(reopenedFrame?.closest("aside")?.getAttribute("aria-hidden")).toBe("false");
+    act(() => window.dispatchEvent(new Event("offline")));
+    expect(screen.getByText(/Doručení zpráv není potvrzené/u)).toBeTruthy();
+    expect(screen.queryByText("Zkusit znovu")).toBeNull();
+    act(() => window.dispatchEvent(new Event("online")));
+    expect(screen.queryByText(/Doručení zpráv není potvrzené/u)).toBeNull();
+    expect(document.querySelector("iframe.embedded-chat-frame")).toBe(firstFrame);
+  });
+
+  it("keeps incoming call controls available if the mobile notification constructor throws", () => {
+    const original = Object.getOwnPropertyDescriptor(window, "Notification");
+    Object.defineProperty(window, "Notification", {
+      configurable: true,
+      value: class {
+        static permission = "granted";
+        constructor() {
+          throw new TypeError("Use service worker");
+        }
+      }
+    });
+    try {
+      const onOpen = vi.fn();
+      expect(
+        showHostIncomingVoiceCallNotification(
+          encodeChatVoiceCall({ callId: "a", direction: "incoming", phase: "ringing", roomId: "!a" }),
+          onOpen
+        )
+      ).toBeUndefined();
+      expect(onOpen).not.toHaveBeenCalled();
+    } finally {
+      if (original) Object.defineProperty(window, "Notification", original);
+      else Reflect.deleteProperty(window, "Notification");
+    }
   });
 
   it("shows an incoming call indicator outside chat and opens the call room", async () => {
@@ -2221,6 +2276,7 @@ describe("COP web dashboard", () => {
     act(() => {
       window.dispatchEvent(
         new MessageEvent("message", {
+          source: (firstFrame as HTMLIFrameElement).contentWindow,
           data: encodeChatVoiceCall({
             callId: "call-1",
             direction: "incoming",
@@ -2517,7 +2573,7 @@ describe("COP web dashboard", () => {
           longitude: 17.36285,
           speed: null
         },
-        timestamp: Date.parse("2026-05-19T08:00:00Z")
+        timestamp: Date.now()
       } as GeolocationPosition);
     });
     Object.defineProperty(navigator, "geolocation", {
@@ -2627,6 +2683,7 @@ describe("COP web dashboard", () => {
       avoid: ["road_closure"],
       from: { lat: 50.12952, lon: 17.36285 },
       includeSteps: true,
+      includeRoadAttributes: true,
       profileId: "car",
       to: { label: "GROUND_UNIT-1", lat: 50.15077, lon: 17.37303 }
     });
@@ -2656,6 +2713,99 @@ describe("COP web dashboard", () => {
       profileId: "car",
       to: { label: "GROUND_UNIT-1", lat: 50.15077, lon: 17.37303 }
     });
+  });
+
+  it("suspends navigation on GPS loss and ignores a late automatic reroute after stop", async () => {
+    installMatchMedia(false);
+    let update: PositionCallback;
+    let fail: PositionErrorCallback;
+    const clearWatch = vi.fn();
+    let time = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => time);
+    const position = (longitude: number, accuracy = 6) =>
+      ({ coords: { latitude: 50, longitude, accuracy }, timestamp: time }) as GeolocationPosition;
+    const watchPosition = vi.fn((next: PositionCallback, error: PositionErrorCallback) => {
+      update = next;
+      fail = error;
+      return 23;
+    });
+    Object.defineProperty(navigator, "geolocation", {
+      configurable: true,
+      value: { getCurrentPosition: (next: PositionCallback) => next(position(14)), watchPosition, clearWatch }
+    });
+    let finish!: (response: Response) => void;
+    const route = {
+      routes: [
+        {
+          routeId: "r",
+          rank: 1,
+          steps: [
+            { beginShapeIndex: 0, endShapeIndex: 1, instructionLocalized: { cs: "Začněte na sever." } },
+            { beginShapeIndex: 1, endShapeIndex: 2, instructionLocalized: { cs: "Zahněte vpravo." } }
+          ]
+        }
+      ],
+      features: [
+        {
+          geometry: {
+            type: "LineString",
+            coordinates: [
+              [14, 50],
+              [14, 50.02],
+              [14, 50.03]
+            ]
+          },
+          properties: { role: "primary", routeId: "r" }
+        }
+      ],
+      warnings: []
+    };
+    const requests: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("/api/v1/routing/alternatives")) {
+          requests.push(JSON.parse(String(init?.body)));
+          return requests.length === 1
+            ? jsonResponse(route)
+            : new Promise<Response>((resolve) => {
+                finish = resolve;
+              });
+        }
+        if (url.includes("/api/v1/map/catalog")) return jsonResponse(testMapCatalogResponse());
+        if (url.includes("/api/v1/map/query")) return jsonResponse(emptyMapQueryResponse([]));
+        if (url.includes("/health/ready")) return jsonResponse({ status: "ok" });
+        return jsonResponse({ items: [] });
+      })
+    );
+    render(<App />);
+    fireEvent.click(await screen.findByTestId("map-start-navigation"));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: /Auto/u }));
+    await screen.findByText("Začněte na sever.");
+    const emit = (lon: number, accuracy = 7) =>
+      act(() => {
+        time += 4000;
+        update(position(lon, accuracy));
+      });
+    act(() => fail({ code: 2 } as GeolocationPositionError));
+    expect(screen.getByText("Čekám na přesnou polohu GPS")).toBeTruthy();
+    expect(screen.queryByText(/v tunelu/)).toBeNull();
+    emit(14.005, 100);
+    expect(requests).toHaveLength(1);
+    emit(14);
+    emit(14.005);
+    emit(14.005);
+    expect(requests).toHaveLength(1);
+    emit(14.005);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toMatchObject({ from: { lat: 50, lon: 14.005 }, profileId: "car" });
+    expect(watchPosition).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTitle("Ukončit navigaci"));
+    expect(clearWatch).toHaveBeenCalledWith(23);
+    await act(async () => finish(jsonResponse(route)));
+    emit(14);
+    expect(screen.queryByLabelText("Navigace")).toBeNull();
   });
 
   it("runs walking route, nearest-access and isochrone actions from a map point", async () => {

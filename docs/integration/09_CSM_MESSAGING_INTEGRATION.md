@@ -579,10 +579,22 @@ preferred runtime payload is `cop-chat:summary`: `totalUnread`, `syncState` and 
 small list of unread rooms with `selection`, `title`, `preview`, timestamp and
 per-room count. COP web uses this summary to route a Chat tap directly to the
 most relevant unread room while keeping the navigation badge and chat list on the
-same source of truth. A stored summary is only a short startup hint; if it is
-older than ten minutes, not in `ready` sync state or only available as the
-legacy numeric payload, COP web waits for the embedded chat runtime instead of
-showing a stale unread badge from a previous session.
+same source of truth. The web shell accepts unread and voice updates only
+from its own same-origin embedded window. Unscoped browser storage and other
+tabs cannot select a room or ring this panel after an account switch. Account
+changes discard the panel's old selection and reload its frame. Only a fresh
+`ready` summary can select a room. The host expires the summary after ten
+minutes even without another update, and ignores out-of-order summaries.
+
+The panel stays mounted through offline/online transitions. Its offline notice
+does not claim delivery. After 12 s without a ready summary the shell explains
+the delay. The retry button replaces only an empty failed frame, never a live
+composer or a frame handling a call. Opening the standalone link preserves
+the original panel. The hidden frame does not receive passive map and GPS
+updates. An incoming browser notification opens the chat for an explicit
+answer and contains no caller name. A browser without constructor support
+keeps the in-app call UI. No automatic key replacement or encryption reset
+is involved.
 The Matrix SDK sync store is persisted in IndexedDB under the same stable
 user/device scope as the crypto store. Startup restores cached room state before
 the incremental sync, requests a bounded initial timeline and lazy-loads room
