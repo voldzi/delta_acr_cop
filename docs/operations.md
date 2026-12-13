@@ -530,6 +530,20 @@ covers both a rejecting and a nonresponding provider with a denied audit write.
 This change requires a new reviewed API image through the existing runtime
 profile release process; it does not change configuration, data, or permissions.
 
+The public map catalog also reads local layer metadata. After an idle interval
+this read may complete before other providers refresh the observation that
+protects writes to the source health registry. Mission Arena now checks that
+observation immediately before recording health for the catalog or map query,
+including on an upstream failure. An expired observation requires a new check
+of the existing durable frontier. Its lifetime and ownership rules are unchanged.
+An unreachable or advanced frontier stops the request with HTTP 503. It must
+never be converted to an ordinary degraded provider result.
+
+The regression in `projection-startup-continuity.test.ts` advances the clock
+past the five-second observation. Verify a public catalog after idle, a slow
+provider, a denied refresh and continued liveness. Check application responses
+separately from any HTTP 403 emitted by the public gateway.
+
 ### Cold startup and projection continuity
 
 Conflict-evidence hydration validates object arrays, each history metadata record, and each history point through the existing projection boundary. The 1 MiB payload and 30,000-string bounds remain per record; they must not be applied to the derived composite of all objects and their histories. A synthetic 204-record cold-start fixture exceeds 1 MiB in total while every individual record remains bounded. End-of-batch actor/resource fences, an oversized individual record and the 100,000-element array bound remain rejected. No production payload is captured by these tests.

@@ -8,6 +8,7 @@ import { MemoryMobilityStore } from "./mobility-store.js";
 import type { TrackHistoryStore } from "./track-history-store.js";
 import { withEventProvenance } from "./provenance.js";
 import { AiContextIndex } from "./ai-context-index.js";
+import { MissionArenaSourceAdapter } from "./mission-arena-source.js";
 
 const instant = Date.parse("2026-10-29T12:00:00Z");
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
@@ -53,8 +54,74 @@ async function fixture(failAfterSlowRead: false | "outage" | "advanced" = false,
   const published = vi.spyOn(AiContextIndex.prototype, "replaceDocuments");
   const app = buildServer({ accountErasure: service, trackHistoryStore: history, now });
   const warmupWarning = vi.spyOn(app.log, "warn");
-  return { app, service, history, objects, observations, published, warmupWarning, advance: () => { clock += 5001; } };
+  return { app, service, history, objects, observations, published, warmupWarning, advance: () => { clock += 5001; },
+    breakContinuity: (reason: "outage" | "advanced") => { unavailable = reason === "outage"; advanced = reason === "advanced"; } };
 }
+
+describe("public map catalog with a guarded Mission Arena projection", () => {
+  async function catalog() {
+    vi.stubEnv("COP_PUBLIC_READ_ENABLED", "true");
+    vi.stubEnv("COP_MISSION_ARENA_ENABLED", "true");
+    const f = await fixture();
+    await f.app.ready();
+    return f;
+  }
+  it("renews an expired observation for the first anonymous catalog read after idle", async () => {
+    const f = await catalog();
+    try {
+      f.advance();
+      expect(f.service.cachedGuardReady()).toBe(false);
+      const response = await f.app.inject({ url: "/api/v1/map/catalog" });
+      expect(response.statusCode).toBe(200);
+      expect(response.json().providers).toContainEqual(expect.objectContaining({ providerId: "csm.mission-arena", status: "online" }));
+      expect(f.service.cachedGuardReady()).toBe(true);
+      expect(f.history.upsertCurrent).not.toHaveBeenCalled();
+    } finally { await f.app.close(); }
+  });
+  it("rechecks the guard if it expires during the catalog read", async () => {
+    const f = await catalog();
+    try {
+      const original = MissionArenaSourceAdapter.prototype.fetchLayers;
+      vi.spyOn(MissionArenaSourceAdapter.prototype, "fetchLayers").mockImplementationOnce(async function (this: MissionArenaSourceAdapter, date) {
+        f.advance();
+        return original.call(this, date);
+      });
+      expect((await f.app.inject({ url: "/api/v1/map/catalog" })).statusCode).toBe(200);
+      expect(f.service.cachedGuardReady()).toBe(true);
+    } finally { await f.app.close(); }
+  });
+  it.each(["outage", "advanced"] as const)("keeps the catalog closed on %s and the API process alive", async reason => {
+    const f = await catalog();
+    try {
+      f.advance();
+      f.breakContinuity(reason);
+      const response = await f.app.inject({ url: "/api/v1/map/catalog" });
+      expect(response.statusCode).toBe(503);
+      expect(response.json().error.code).toBe("ERASURE_CONTINUITY_UNAVAILABLE");
+      expect(response.json().layers).toBeUndefined();
+      expect(f.service.cachedGuardReady()).toBe(false);
+      expect((await f.app.inject({ url: "/health/live" })).statusCode).toBe(200);
+    } finally { await f.app.close(); }
+  });
+  it.each([true, false])("renews before recording a slow map provider failure only with a current frontier (%s)", async available => {
+    const f = await catalog();
+    try {
+      const read = vi.spyOn(MissionArenaSourceAdapter.prototype, "fetchFeatures").mockImplementationOnce(async () => {
+        f.advance();
+        if (!available) f.breakContinuity("advanced");
+        throw new Error("Synthetic upstream failure");
+      });
+      const response = await f.app.inject({
+        method: "POST", url: "/api/v1/map/query",
+        body: { layerIds: ["presentation.mission_arena"], bbox: [14.4, 50.07, 14.45, 50.09], limit: 5 }
+      });
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(response.statusCode).toBe(available ? 200 : 503);
+      expect(f.service.cachedGuardReady()).toBe(available);
+      if (!available) expect(response.json().error.code).toBe("ERASURE_CONTINUITY_UNAVAILABLE");
+    } finally { await f.app.close(); }
+  });
+});
 
 describe("cold startup with durable erasure observation and slow track hydration", () => {
   it("admits a multi-record conflict batch over 1MiB without raising the per-record bound", async () => {

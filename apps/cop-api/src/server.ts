@@ -12937,7 +12937,8 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
           }
           settled = true;
           clearTimeout(timeout);
-          if (error instanceof ProviderCopiesUnavailableError) {
+          if (error instanceof ProviderCopiesUnavailableError ||
+              error instanceof AccountErasureError || error instanceof ContentErasureStoreError) {
             reject(error);
             return;
           }
@@ -13199,6 +13200,13 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     }
   }
 
+  async function recordMissionArenaHealth(source: MissionArenaSource, health: ReturnType<typeof buildMissionArenaHealth>) {
+    // Local catalog metadata can finish before any remote provider renews the
+    // observation. Check at the write boundary, including after a slow fetch.
+    if (accountErasure && !accountErasure.cachedGuardReady()) await accountErasure.refreshCachedGuard();
+    state.sources.set(source.sourceSystem.sourceSystemId, withMissionArenaHealth(activeMissionArenaSourceSystem(), health));
+  }
+
   async function readMissionArenaCatalogProvider(requestNow: Date) {
     if (!missionArenaSource) {
       return {
@@ -13214,21 +13222,16 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
         missionArenaSource.fetchSources(requestNow)
       ]);
       const health = buildMissionArenaHealth(layers, requestNow);
-      state.sources.set(
-        missionArenaSource.sourceSystem.sourceSystemId,
-        withMissionArenaHealth(activeMissionArenaSourceSystem(), health)
-      );
+      await recordMissionArenaHealth(missionArenaSource, health);
       return {
         layers,
         sources,
         status: "online" as const
       };
     } catch (error) {
+      if (error instanceof AccountErasureError || error instanceof ContentErasureStoreError) throw error;
       const health = unavailableMissionArenaHealth(error, requestNow);
-      state.sources.set(
-        missionArenaSource.sourceSystem.sourceSystemId,
-        withMissionArenaHealth(activeMissionArenaSourceSystem(), health)
-      );
+      await recordMissionArenaHealth(missionArenaSource, health);
       appendAudit(state, "MAP_CATALOG_MISSION_ARENA_PROVIDER_FAILED", {
         error: errorMessage(error),
         sourceSystemId: missionArenaSource.sourceSystem.sourceSystemId
@@ -13489,20 +13492,15 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     try {
       const collection = await missionArenaSource.fetchFeatures(query, requestNow);
       const health = buildMissionArenaHealth(collection, requestNow);
-      state.sources.set(
-        missionArenaSource.sourceSystem.sourceSystemId,
-        withMissionArenaHealth(activeMissionArenaSourceSystem(), health)
-      );
+      await recordMissionArenaHealth(missionArenaSource, health);
       return {
         ...collection,
         sourceHealth: health
       };
     } catch (error) {
+      if (error instanceof AccountErasureError || error instanceof ContentErasureStoreError) throw error;
       const health = unavailableMissionArenaHealth(error, requestNow);
-      state.sources.set(
-        missionArenaSource.sourceSystem.sourceSystemId,
-        withMissionArenaHealth(activeMissionArenaSourceSystem(), health)
-      );
+      await recordMissionArenaHealth(missionArenaSource, health);
       appendAudit(state, "MAP_QUERY_MISSION_ARENA_PROVIDER_FAILED", {
         error: errorMessage(error),
         sourceSystemId: missionArenaSource.sourceSystem.sourceSystemId
