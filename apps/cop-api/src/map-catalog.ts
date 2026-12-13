@@ -3,6 +3,8 @@ import type { SituationLayerDescriptor, SituationSourceDescriptor } from "./situ
 import type { TakGatewayLayerDescriptor, TakGatewaySourceDescriptor } from "./tak-gateway-source.js";
 import type { MissionArenaLayerDescriptor, MissionArenaSourceDescriptor } from "./mission-arena-source.js";
 import type { ProviderCatalogLayer, ProviderCatalogSource, ProviderMapCatalog } from "./provider-map-catalog.js";
+import { winterLayerId, winterProviderLayerId } from "@cop/core/winter-roads";
+import { winterAdvertised } from "./winter-roads.js";
 
 export type MapCatalogAudience = "admin" | "authenticated" | "diagnostic" | "partner" | "public";
 export type MapCatalogLayerKind =
@@ -117,6 +119,7 @@ export interface MapCatalogResponse {
 export interface BuildMapCatalogInput {
   generatedAt: Date;
   includeDiagnostics?: boolean;
+  includeWinter?: boolean;
   includePartner?: boolean;
   locale?: string;
   flight?: {
@@ -224,8 +227,21 @@ export function buildMapCatalog(input: BuildMapCatalogInput): MapCatalogResponse
       : []),
     ...(includeDiagnostics ? buildDiagnosticLayers(input.situation?.layers ?? [], input.situation?.sources ?? []) : [])
   ];
-  const layers = dedupeLayers(filterCompatibilityLayers(rawLayers, providers));
-  const sources = dedupeSources(filterCompatibilitySources(rawSources, layers, providers));
+  const winter = input.includeWinter === true && winterAdvertised(input.situation?.catalog);
+  const layers = dedupeLayers(filterCompatibilityLayers(rawLayers, providers)).filter(
+    (layer) => layer.layerId !== winterLayerId || (winter && layer.query.providerId === "sim.situation-data" &&
+      layer.audience === "authenticated" && layer.styleProfile === "winter-roads-v1" && layer.enabled && layer.selectable)
+  );
+  const overlay = layers.find(layer => layer.layerId === winterLayerId);
+  if (overlay) {
+    overlay.groupId = "transport";
+    overlay.defaultVisible = false;
+    overlay.cacheTtlSeconds = 0;
+    overlay.query = { ...overlay.query, maxFeatures: 1500, providerLayerIds: [winterProviderLayerId],
+      providerSourceIds: ["winter_maintenance"] };
+  }
+  const sources = dedupeSources(filterCompatibilitySources(rawSources, layers, providers))
+    .filter(source => source.sourceId !== "winter_maintenance" || Boolean(overlay));
   const warnings = [
     input.flight?.warning,
     input.missionArena?.warning,

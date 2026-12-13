@@ -277,6 +277,9 @@ import { deriveMessagingPeerBindings } from "./messaging-peer-bindings.js";
 import { registerMobileRoutes } from "./routes/mobile-routes.js";
 import { registerRadioRoutes } from "./routes/radio-routes.js";
 import { registerRoutingRoutes } from "./routes/routing-routes.js";
+import { providerObservation } from "./provider-observation.js";
+import { driverLayers, driverFeatures, driverIds } from "./driver-layers.js";
+import { WinterRoads, registerWinterRoads, parseBox as parseWinterBox } from "./winter-roads.js";
 import { registerPlanningOriginRoutes } from "./routes/routing-planning-routes.js";
 import { createPlanningOriginSourceFromEnv, PlanningOriginError, type PlanningOriginSource } from "./routing-planning-origin.js";
 import { createDriverMeasurementConsentStoreFromEnv, type DriverMeasurementConsentStore } from "./driver-measurement-consent-store.js";
@@ -890,7 +893,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   const app = Fastify({
     // Guarded durable hydration must finish before serving any requests.
     // This startup budget does not extend the five-second continuity observation.
-    pluginTimeout: 90_000,
+    pluginTimeout: 150_000,
     bodyLimit: readPositiveInteger(
       process.env.COP_API_BODY_LIMIT_BYTES,
       Math.max(1024 * 1024, maxCommunityAttachmentBytes * 2)
@@ -1105,7 +1108,8 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   const simSearchDataSource = options.simSearchDataSource ?? createSimSearchDataSourceFromEnv();
   const situationDataSource = options.situationDataSource ?? createSituationDataSourceFromEnv();
   const situationDataBaseUrl = situationDataSource?.config.baseUrl ?? createSituationDataSourceConfigFromEnv().baseUrl;
-  const routingSource = options.routingSource ?? createRoutingSourceFromEnv();
+  const winter = WinterRoads.fromEnv();
+  const routingSource = options.routingSource ?? createRoutingSourceFromEnv(process.env, winter);
   const planningOriginSource = options.planningOriginSource ?? createPlanningOriginSourceFromEnv();
   const roadEnrichmentRunner = process.env.COP_ROAD_ENRICHMENT_ENABLED !== "false" && communityReportStore?.roadEnrichmentQueue && routingSource?.config.enabled
     ? new RoadEnrichmentRunner(communityReportStore.roadEnrichmentQueue, routingSource) : undefined;
@@ -1720,7 +1724,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
       providerCopiesProjectionOwner = createProviderCopiesErasure({
         sources: [situationDataSource, safetyDataSource, takGatewaySource, simSearchDataSource].filter(Boolean) as ProviderLocalCopiesSource[],
         issuer: accountErasure.options.issuer,
-        cachedGuard: { ready: () => accountErasure!.cachedGuardReady(), refresh: () => accountErasure!.refreshCachedGuard(), assertActorAllowed: owner => accountErasure!.assertCachedActorAllowed(owner) },
+        cachedGuard: { ready: () => accountErasure!.cachedGuardReady(), refresh: refreshProviderGuard, assertActorAllowed: owner => accountErasure!.assertCachedActorAllowed(owner) },
         loadFences: loadActualProjectionFences
       });
       await providerCopiesProjectionOwner.init();
@@ -2573,6 +2577,10 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
 
   const previousRuntimeErrorHandler = app.errorHandler;
   app.setErrorHandler(function (error, request, reply) {
+    if (["/api/v1/map/catalog", "/api/v1/map/driver-layers", "/api/v1/map/driver-features"].includes(request.routeOptions.url ?? "") &&
+        (error instanceof ProviderCopiesUnavailableError || error instanceof ContentErasureStoreError || error instanceof AccountErasureError)) {
+      request.log.warn({ route: request.routeOptions.url, code: error.code }, "Map admission denied.");
+    }
     if (error instanceof ProviderCopiesUnavailableError)
       return sendError(reply, 503, error.code, "Ověření uložených kopií nyní neumožňuje tuto operaci.", correlationIdFrom(request.headers["x-correlation-id"]));
     if (error instanceof ContentErasureStoreError || error instanceof AccountErasureError)
@@ -9120,9 +9128,58 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     }
   });
 
-  app.get("/api/v1/map/catalog", async (request) => {
+  async function driverCatalog(actor: AuthenticatedActor, date: Date) {
+    // No flight, partner, private reports or Mission Arena fan-out for drivers.
+    const [situation, safety] = await Promise.all([
+      withCatalogProviderTimeout("sim.situation-data", readSituationCatalogProvider(date, actor), () =>
+        unavailableSituationCatalogProvider("Situation data")),
+      withCatalogProviderTimeout("sim.safety-data", readSafetyCatalogProvider(date), () =>
+        unavailableSafetyCatalogProvider("Safety data"))
+    ]);
+    return buildMapCatalog({ generatedAt: date, situation, safety,
+      includeWinter: Boolean(situationDataSource?.config.enabled && winter?.accepts(situationDataBaseUrl)) });
+  }
+
+  app.get("/api/v1/map/driver-layers", async (request, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    const id = correlationIdFrom(request.headers["x-correlation-id"]);
+    const actor = actorFromRequest(request);
+    if (!actor) return sendError(reply, 401, "UNAUTHORIZED", "Authentication required.", id);
+    if (Object.keys(request.query as object).length)
+      return sendError(reply, 400, "VALIDATION_ERROR", "No parameters allowed.", id);
+    const catalog = await driverCatalog(actor, now());
+    return driverLayers(catalog, now());
+  });
+
+  app.get("/api/v1/map/driver-features", async (request, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    const id = correlationIdFrom(request.headers["x-correlation-id"]);
+    const actor = actorFromRequest(request);
+    if (!actor) return sendError(reply, 401, "UNAUTHORIZED", "Authentication required.", id);
+    const params = request.query as Record<string, unknown>;
+    const layerId = params.layerId;
+    const bbox = parseWinterBox({ bbox: params.bbox });
+    if (Object.keys(params).length !== 2 || !bbox || bbox.east-bbox.west > 3 || bbox.north-bbox.south > 3 ||
+        !driverIds.some(key => key === layerId) || layerId === "public.traffic.winter_maintenance")
+      return sendError(reply, 400, "VALIDATION_ERROR", "Expected one driver layer and a bounded WGS84 viewport.", id);
+    const catalog = await driverCatalog(actor, now());
+    const layer = catalog.layers.find(x => x.layerId === layerId);
+    if (!layer || !driverLayers(catalog, now()).layers.some(x => x.layerId === layerId))
+      return sendError(reply, 403, "FORBIDDEN", "Layer not offered.", id);
+    const query = parseMapQueryRequest({bbox,layerIds:[layer.layerId],limit:250})!;
+    const queries = buildProviderFeatureQueries([layer], query);
+    const collection = queries.safety ? await readSafetyMapQuery(queries.safety, now()) :
+      await readSituationMapQuery(queries.situation, now(), actor, [layer]);
+    if (!collection || collection.sourceHealth.health === "UNAVAILABLE" || collection.sourceHealth.health === "WAITING")
+      return sendError(reply, 503, "SOURCE_UNAVAILABLE", "Layer temporarily unavailable.", id);
+    return driverFeatures(layer, bbox, collection.features, now(), collection.warnings.length > 0);
+  });
+
+  registerWinterRoads(app, winter, situationDataSource?.config, now);
+  app.get("/api/v1/map/catalog", async (request, reply) => {
     const requestNow = now();
     const actor = actorFromRequest(request);
+    if (actor) reply.header("Cache-Control", "private, no-store");
     const query = request.query as Record<string, unknown>;
     const includeDiagnostics = Boolean(actor) && parseBooleanQuery(query.includeDiagnostics);
     const includePartner = Boolean(actor) && parseBooleanQuery(query.includePartner);
@@ -9131,6 +9188,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     const providers = await readMapCatalogProviders(requestNow, actor, includePartner);
 
     return buildMapCatalog({
+      includeWinter: Boolean(actor && situationDataSource?.config.enabled && winter?.accepts(situationDataBaseUrl)),
       flight: providers.flight,
       generatedAt: requestNow,
       includeDiagnostics,
@@ -12838,6 +12896,14 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
       serviceAuthBindingFromRequest(request)?.kind === "mcp");
   });
 
+  // Parallel providers may finish on either side of the five-second observation.
+  // Share only the pending verification, never data, actors or a completed result.
+  const refreshProviderGuard = providerObservation(() => accountErasure!.refreshCachedGuard());
+  async function observeMapWrite() {
+    if (!accountErasure || accountErasure.cachedGuardReady()) return;
+    await refreshProviderGuard();
+  }
+
   async function readFlightCatalogProvider(requestNow: Date) {
     if (!flightDataSource) {
       return {
@@ -12852,6 +12918,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
         status: "online" as const
       };
     } catch (error) {
+      await observeMapWrite();
       appendAudit(state, "MAP_CATALOG_FLIGHT_PROVIDER_FAILED", {
         error: errorMessage(error),
         sourceSystemId: flightDataSource.sourceSystem.sourceSystemId
@@ -12907,13 +12974,14 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     const timeoutMs = mapCatalogProviderTimeoutMs();
     return new Promise<T>((resolve, reject) => {
       let settled = false;
-      const timeout = setTimeout(() => {
+      const timeout = setTimeout(async () => {
         if (settled) {
           return;
         }
         settled = true;
         app.log.warn({ providerId, timeoutMs }, "Map catalog provider timed out; returning degraded catalog slice.");
         try {
+          await observeMapWrite();
           appendAudit(state, "MAP_CATALOG_PROVIDER_TIMEOUT", { providerId, timeoutMs });
           resolve(fallback());
         } catch (error) {
@@ -12931,7 +12999,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
           clearTimeout(timeout);
           resolve(value);
         },
-        (error) => {
+        async (error) => {
           if (settled) {
             return;
           }
@@ -12947,6 +13015,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
             "Map catalog provider rejected before timeout; returning degraded catalog slice."
           );
           try {
+            await observeMapWrite();
             appendAudit(state, "MAP_CATALOG_PROVIDER_REJECTED", { error: errorMessage(error), providerId });
             resolve(fallback());
           } catch (auditError) {
@@ -13024,6 +13093,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
       ]);
       const sources = filterSituationSourcesForActor(rawSources, actor);
       const health = buildSituationDataHealth(layers, requestNow, taxonomy);
+      await observeMapWrite();
       state.sources.set(
         situationDataSource.sourceSystem.sourceSystemId,
         withSituationDataHealth(activeSituationDataSourceSystem(), health)
@@ -13035,8 +13105,9 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
         status: "online" as const
       };
     } catch (error) {
-      if (error instanceof ProviderCopiesUnavailableError) throw error;
+      if (error instanceof ProviderCopiesUnavailableError || error instanceof AccountErasureError || error instanceof ContentErasureStoreError) throw error;
       const health = unavailableSituationDataHealth(error, requestNow);
+      await observeMapWrite();
       state.sources.set(
         situationDataSource.sourceSystem.sourceSystemId,
         withSituationDataHealth(activeSituationDataSourceSystem(), health)
@@ -13074,6 +13145,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
         readSafetyTaxonomy(requestNow)
       ]);
       const health = buildSafetyDataHealth(layers, requestNow, observability, taxonomy);
+      await observeMapWrite();
       state.sources.set(
         safetyDataSource.sourceSystem.sourceSystemId,
         withSafetyDataHealth(activeSafetyDataSourceSystem(), health)
@@ -13085,8 +13157,9 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
         status: "online" as const
       };
     } catch (error) {
-      if (error instanceof ProviderCopiesUnavailableError) throw error;
+      if (error instanceof ProviderCopiesUnavailableError || error instanceof AccountErasureError || error instanceof ContentErasureStoreError) throw error;
       const health = unavailableSafetyDataHealth(error, requestNow);
+      await observeMapWrite();
       state.sources.set(
         safetyDataSource.sourceSystem.sourceSystemId,
         withSafetyDataHealth(activeSafetyDataSourceSystem(), health)
@@ -13112,7 +13185,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     try {
       return await situationDataSource.fetchTaxonomy(requestNow);
     } catch (error) {
-      if (error instanceof ProviderCopiesUnavailableError) throw error;
+      if (error instanceof ProviderCopiesUnavailableError || error instanceof AccountErasureError || error instanceof ContentErasureStoreError) throw error;
       appendAudit(state, "MAP_CATALOG_SITUATION_TAXONOMY_FAILED", {
         error: errorMessage(error),
         sourceSystemId: situationDataSource.sourceSystem.sourceSystemId
@@ -13129,7 +13202,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     try {
       return await safetyDataSource.fetchTaxonomy(requestNow);
     } catch (error) {
-      if (error instanceof ProviderCopiesUnavailableError) throw error;
+      if (error instanceof ProviderCopiesUnavailableError || error instanceof AccountErasureError || error instanceof ContentErasureStoreError) throw error;
       appendAudit(state, "MAP_CATALOG_SAFETY_TAXONOMY_FAILED", {
         error: errorMessage(error),
         sourceSystemId: safetyDataSource.sourceSystem.sourceSystemId
@@ -13146,7 +13219,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     try {
       return await safetyDataSource.fetchObservability(requestNow);
     } catch (error) {
-      if (error instanceof ProviderCopiesUnavailableError) throw error;
+      if (error instanceof ProviderCopiesUnavailableError || error instanceof AccountErasureError || error instanceof ContentErasureStoreError) throw error;
       app.log.warn({ error }, "Safety data observability request failed.");
       return undefined;
     }
@@ -13169,6 +13242,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
         takGatewaySource.fetchSources(requestNow)
       ]);
       const health = buildTakGatewayHealth(layers, requestNow);
+      await observeMapWrite();
       state.sources.set(
         takGatewaySource.sourceSystem.sourceSystemId,
         withTakGatewayHealth(activeTakGatewaySourceSystem(), health)
@@ -13180,8 +13254,9 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
         status: "online" as const
       };
     } catch (error) {
-      if (error instanceof ProviderCopiesUnavailableError) throw error;
+      if (error instanceof ProviderCopiesUnavailableError || error instanceof AccountErasureError || error instanceof ContentErasureStoreError) throw error;
       const health = unavailableTakGatewayHealth(error, requestNow);
+      await observeMapWrite();
       state.sources.set(
         takGatewaySource.sourceSystem.sourceSystemId,
         withTakGatewayHealth(activeTakGatewaySourceSystem(), health)
@@ -13203,7 +13278,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   async function recordMissionArenaHealth(source: MissionArenaSource, health: ReturnType<typeof buildMissionArenaHealth>) {
     // Local catalog metadata can finish before any remote provider renews the
     // observation. Check at the write boundary, including after a slow fetch.
-    if (accountErasure && !accountErasure.cachedGuardReady()) await accountErasure.refreshCachedGuard();
+    await observeMapWrite();
     state.sources.set(source.sourceSystem.sourceSystemId, withMissionArenaHealth(activeMissionArenaSourceSystem(), health));
   }
 
@@ -13284,6 +13359,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
       );
       const collection = filterSituationCollectionForCatalogLayers(actorFilteredCollection, selectedLayers);
       const health = buildSituationDataHealth(collection, requestNow);
+      await observeMapWrite();
       state.sources.set(
         situationDataSource.sourceSystem.sourceSystemId,
         withSituationDataHealth(activeSituationDataSourceSystem(), health)
@@ -13293,8 +13369,9 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
         sourceHealth: health
       };
     } catch (error) {
-      if (error instanceof ProviderCopiesUnavailableError) throw error;
+      if (error instanceof ProviderCopiesUnavailableError || error instanceof AccountErasureError || error instanceof ContentErasureStoreError) throw error;
       const health = unavailableSituationDataHealth(error, requestNow);
+      await observeMapWrite();
       state.sources.set(
         situationDataSource.sourceSystem.sourceSystemId,
         withSituationDataHealth(activeSituationDataSourceSystem(), health)
@@ -13335,6 +13412,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
         readSafetyObservability(requestNow)
       ]);
       const health = buildSafetyDataHealth(collection, requestNow, observability);
+      await observeMapWrite();
       state.sources.set(
         safetyDataSource.sourceSystem.sourceSystemId,
         withSafetyDataHealth(activeSafetyDataSourceSystem(), health)
@@ -13344,8 +13422,9 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
         sourceHealth: health
       };
     } catch (error) {
-      if (error instanceof ProviderCopiesUnavailableError) throw error;
+      if (error instanceof ProviderCopiesUnavailableError || error instanceof AccountErasureError || error instanceof ContentErasureStoreError) throw error;
       const health = unavailableSafetyDataHealth(error, requestNow);
+      await observeMapWrite();
       state.sources.set(
         safetyDataSource.sourceSystem.sourceSystemId,
         withSafetyDataHealth(activeSafetyDataSourceSystem(), health)
@@ -13399,6 +13478,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
         },
         warnings: collection.warnings
       };
+      await observeMapWrite();
       state.sources.set(
         flightDataSource.sourceSystem.sourceSystemId,
         withFlightDataHealth(activeFlightDataSourceSystem(), health)
@@ -13409,6 +13489,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
       };
     } catch (error) {
       const health = unavailableFlightDataHealth(error, requestNow);
+      await observeMapWrite();
       state.sources.set(
         flightDataSource.sourceSystem.sourceSystemId,
         withFlightDataHealth(activeFlightDataSourceSystem(), health)
@@ -13534,6 +13615,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     try {
       const collection = await takGatewaySource.fetchFeatures(query, requestNow);
       const health = buildTakGatewayHealth(collection, requestNow);
+      await observeMapWrite();
       state.sources.set(
         takGatewaySource.sourceSystem.sourceSystemId,
         withTakGatewayHealth(activeTakGatewaySourceSystem(), health)
@@ -13543,8 +13625,9 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
         sourceHealth: health
       };
     } catch (error) {
-      if (error instanceof ProviderCopiesUnavailableError) throw error;
+      if (error instanceof ProviderCopiesUnavailableError || error instanceof AccountErasureError || error instanceof ContentErasureStoreError) throw error;
       const health = unavailableTakGatewayHealth(error, requestNow);
+      await observeMapWrite();
       state.sources.set(
         takGatewaySource.sourceSystem.sourceSystemId,
         withTakGatewayHealth(activeTakGatewaySourceSystem(), health)
@@ -15412,7 +15495,11 @@ function filterSituationCollectionForActor(
   actor: AuthenticatedActor | null,
   extraWarnings: string[] = []
 ): SituationFeatureCollection {
-  const features = collection.features.filter((feature) => canReadSituationSource(feature.properties.sourceId, actor));
+  const features = collection.features.filter(({properties}) =>
+    canReadSituationSource(properties.sourceId, actor) &&
+    properties.providerLayerId !== "traffic.winter_maintenance" &&
+    properties.layerId !== "public.traffic.winter_maintenance" && !properties.providerProperties?.winterRoads
+  );
   const sources = filterSituationSourcesForActor(collection.sources, actor);
   const warnings = [...collection.warnings, ...extraWarnings];
   return {
@@ -15516,6 +15603,7 @@ function filterSituationSourcesForActor(
 }
 
 function canReadSituationSource(sourceId: string, actor: AuthenticatedActor | null): boolean {
+  if (sourceId === "winter_maintenance") return false; // Dedicated authenticated endpoint only.
   if (sourceId !== "ardos_partner") {
     return true;
   }

@@ -335,6 +335,8 @@ export interface SituationDataSource {
   fetchTaxonomy?(requestNow: Date): Promise<ProviderTaxonomy>;
 }
 
+export function defaultSituationBaseUrl() { return defaultConfig.baseUrl; }
+
 const defaultConfig: SituationDataSourceConfig = {
   baseUrl: "http://docker.home.cz:5020/situation-data/api/v1",
   cacheMaxEntries: 5000,
@@ -1541,6 +1543,11 @@ class SituationDataHttpError extends Error {
     this.name = "SituationDataHttpError";
     this.status = status;
   }
+}
+
+/** Share the provider-copy guard, time and size bounds, never the stale feature cache. */
+export function fetchWinterMap(url: URL, config: SituationDataSourceConfig, now: Date, authorization: string) {
+  return fetchJson(url, config, now, { headers: { Authorization: authorization }, cache: "no-store" });
 }
 
 async function fetchJson(

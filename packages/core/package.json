@@ -9,6 +9,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./winter-roads": {
+      "types": "./dist/winter-roads.d.ts",
+      "import": "./dist/winter-roads.js"
+    },
     "./auth": {
       "types": "./dist/auth.d.ts",
       "import": "./dist/auth.js"

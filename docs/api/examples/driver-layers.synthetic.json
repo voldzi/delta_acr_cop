@@ -1,0 +1,520 @@
+{
+  "catalog": {
+    "contractVersion": "cop-driver-layers-v1",
+    "generatedAt": "2026-12-13T08:15:00Z",
+    "validUntil": "2026-12-13T08:16:00Z",
+    "layers": [
+      {
+        "layerId": "public.traffic.road_events",
+        "label": "Dopravní události",
+        "attribution": "Syntetická ukázka",
+        "defaultVisible": false
+      },
+      {
+        "layerId": "public.traffic.flow",
+        "label": "Rychlost provozu",
+        "attribution": "Syntetická ukázka",
+        "defaultVisible": false
+      },
+      {
+        "layerId": "public.traffic.winter_maintenance",
+        "label": "Zimní údržba",
+        "attribution": "Syntetická ukázka",
+        "defaultVisible": false
+      },
+      {
+        "layerId": "public.weather.radar_precipitation",
+        "label": "Srážkový radar",
+        "attribution": "Syntetická ukázka",
+        "defaultVisible": false
+      },
+      {
+        "layerId": "public.weather.radar_nowcast",
+        "label": "Předpověď srážek",
+        "attribution": "Syntetická ukázka",
+        "defaultVisible": false
+      },
+      {
+        "layerId": "public.safety.weather_alerts",
+        "label": "Meteorologické výstrahy",
+        "attribution": "Syntetická ukázka",
+        "defaultVisible": false
+      },
+      {
+        "layerId": "public.weather.webcams",
+        "label": "Kamery",
+        "attribution": "Syntetická ukázka",
+        "defaultVisible": false
+      },
+      {
+        "layerId": "public.safety.flood",
+        "label": "Vodní stavy",
+        "attribution": "Syntetická ukázka",
+        "defaultVisible": false
+      },
+      {
+        "layerId": "public.weather.wind_field",
+        "label": "Vítr",
+        "attribution": "Syntetická ukázka",
+        "defaultVisible": false
+      },
+      {
+        "layerId": "public.safety.fire",
+        "label": "Požáry",
+        "attribution": "Syntetická ukázka",
+        "defaultVisible": false
+      },
+      {
+        "layerId": "public.mobile.network",
+        "label": "Mobilní síť",
+        "attribution": "Syntetická ukázka",
+        "defaultVisible": false
+      },
+      {
+        "layerId": "reference.infrastructure.healthcare",
+        "label": "Zdravotnictví",
+        "attribution": "Syntetická ukázka",
+        "defaultVisible": false
+      },
+      {
+        "layerId": "public.outdoor.community_reports",
+        "label": "Komunitní hlášení",
+        "attribution": "Syntetická ukázka",
+        "defaultVisible": false
+      }
+    ]
+  },
+  "responses": [
+    {
+      "contractVersion": "cop-driver-features-v1",
+      "layerId": "public.traffic.road_events",
+      "generatedAt": "2026-12-13T08:15:00Z",
+      "validUntil": "2026-12-13T08:16:00Z",
+      "type": "FeatureCollection",
+      "features": [
+        {
+          "type": "Feature",
+          "id": "0",
+          "geometry": {
+            "type": "Point",
+            "coordinates": [
+              14.41,
+              50.08
+            ]
+          },
+          "properties": {
+            "title": "Dopravní události",
+            "source": "Syntetická ukázka",
+            "validUntil": "2026-12-13T08:16:00Z",
+            "observedAt": "2026-12-13T08:10:00Z",
+            "detail": "Ukázka"
+          }
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "contractVersion": "cop-driver-features-v1",
+      "layerId": "public.traffic.flow",
+      "generatedAt": "2026-12-13T08:15:00Z",
+      "validUntil": "2026-12-13T08:16:00Z",
+      "type": "FeatureCollection",
+      "features": [
+        {
+          "type": "Feature",
+          "id": "0",
+          "geometry": {
+            "type": "LineString",
+            "coordinates": [
+              [
+                14.41,
+                50.08
+              ],
+              [
+                14.42,
+                50.08
+              ]
+            ]
+          },
+          "properties": {
+            "title": "Rychlost provozu",
+            "source": "Syntetická ukázka",
+            "validUntil": "2026-12-13T08:16:00Z",
+            "observedAt": "2026-12-13T08:10:00Z",
+            "detail": "Ukázka"
+          }
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "contractVersion": "cop-driver-features-v1",
+      "layerId": "public.weather.radar_precipitation",
+      "generatedAt": "2026-12-13T08:15:00Z",
+      "validUntil": "2026-12-13T08:16:00Z",
+      "type": "FeatureCollection",
+      "features": [
+        {
+          "type": "Feature",
+          "id": "0",
+          "geometry": {
+            "type": "Polygon",
+            "coordinates": [
+              [
+                [
+                  14.41,
+                  50.08
+                ],
+                [
+                  14.42,
+                  50.08
+                ],
+                [
+                  14.42,
+                  50.085
+                ],
+                [
+                  14.41,
+                  50.085
+                ],
+                [
+                  14.41,
+                  50.08
+                ]
+              ]
+            ]
+          },
+          "properties": {
+            "title": "Srážkový radar",
+            "source": "Syntetická ukázka",
+            "validUntil": "2026-12-13T08:16:00Z",
+            "observedAt": "2026-12-13T08:10:00Z",
+            "detail": "Ukázka",
+            "imagePath": "/api/v1/map/raster-overlay?url=%2Fapi%2Fv1%2Fweather-radar%2Fclean%2Fdemo%2Fframe.png"
+          }
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "contractVersion": "cop-driver-features-v1",
+      "layerId": "public.weather.radar_nowcast",
+      "generatedAt": "2026-12-13T08:15:00Z",
+      "validUntil": "2026-12-13T08:16:00Z",
+      "type": "FeatureCollection",
+      "features": [
+        {
+          "type": "Feature",
+          "id": "0",
+          "geometry": {
+            "type": "Polygon",
+            "coordinates": [
+              [
+                [
+                  14.41,
+                  50.08
+                ],
+                [
+                  14.42,
+                  50.08
+                ],
+                [
+                  14.42,
+                  50.085
+                ],
+                [
+                  14.41,
+                  50.085
+                ],
+                [
+                  14.41,
+                  50.08
+                ]
+              ]
+            ]
+          },
+          "properties": {
+            "title": "Předpověď srážek",
+            "source": "Syntetická ukázka",
+            "validUntil": "2026-12-13T08:16:00Z",
+            "observedAt": "2026-12-13T08:10:00Z",
+            "detail": "Ukázka",
+            "imagePath": "/api/v1/map/raster-overlay?url=%2Fapi%2Fv1%2Fweather-radar%2Fclean%2Fdemo%2Fframe.png"
+          }
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "contractVersion": "cop-driver-features-v1",
+      "layerId": "public.safety.weather_alerts",
+      "generatedAt": "2026-12-13T08:15:00Z",
+      "validUntil": "2026-12-13T08:16:00Z",
+      "type": "FeatureCollection",
+      "features": [
+        {
+          "type": "Feature",
+          "id": "0",
+          "geometry": {
+            "type": "Polygon",
+            "coordinates": [
+              [
+                [
+                  14.41,
+                  50.08
+                ],
+                [
+                  14.42,
+                  50.08
+                ],
+                [
+                  14.42,
+                  50.085
+                ],
+                [
+                  14.41,
+                  50.085
+                ],
+                [
+                  14.41,
+                  50.08
+                ]
+              ]
+            ]
+          },
+          "properties": {
+            "title": "Meteorologické výstrahy",
+            "source": "Syntetická ukázka",
+            "validUntil": "2026-12-13T08:16:00Z",
+            "observedAt": "2026-12-13T08:10:00Z",
+            "detail": "Ukázka"
+          }
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "contractVersion": "cop-driver-features-v1",
+      "layerId": "public.weather.webcams",
+      "generatedAt": "2026-12-13T08:15:00Z",
+      "validUntil": "2026-12-13T08:16:00Z",
+      "type": "FeatureCollection",
+      "features": [
+        {
+          "type": "Feature",
+          "id": "0",
+          "geometry": {
+            "type": "Point",
+            "coordinates": [
+              14.41,
+              50.08
+            ]
+          },
+          "properties": {
+            "title": "Kamery",
+            "source": "Syntetická ukázka",
+            "validUntil": "2026-12-13T08:16:00Z",
+            "observedAt": "2026-12-13T08:10:00Z",
+            "detail": "Ukázka",
+            "imagePath": "/api/v1/weather/webcam-proxy?url=%2Fapi%2Fv1%2Fweather-cameras%2Fdemo%2Fsnapshot"
+          }
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "contractVersion": "cop-driver-features-v1",
+      "layerId": "public.safety.flood",
+      "generatedAt": "2026-12-13T08:15:00Z",
+      "validUntil": "2026-12-13T08:16:00Z",
+      "type": "FeatureCollection",
+      "features": [
+        {
+          "type": "Feature",
+          "id": "0",
+          "geometry": {
+            "type": "Point",
+            "coordinates": [
+              14.41,
+              50.08
+            ]
+          },
+          "properties": {
+            "title": "Vodní stavy",
+            "source": "Syntetická ukázka",
+            "validUntil": "2026-12-13T08:16:00Z",
+            "observedAt": "2026-12-13T08:10:00Z",
+            "detail": "Ukázka"
+          }
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "contractVersion": "cop-driver-features-v1",
+      "layerId": "public.weather.wind_field",
+      "generatedAt": "2026-12-13T08:15:00Z",
+      "validUntil": "2026-12-13T08:16:00Z",
+      "type": "FeatureCollection",
+      "features": [
+        {
+          "type": "Feature",
+          "id": "0",
+          "geometry": {
+            "type": "LineString",
+            "coordinates": [
+              [
+                14.41,
+                50.08
+              ],
+              [
+                14.42,
+                50.08
+              ]
+            ]
+          },
+          "properties": {
+            "title": "Vítr",
+            "source": "Syntetická ukázka",
+            "validUntil": "2026-12-13T08:16:00Z",
+            "observedAt": "2026-12-13T08:10:00Z",
+            "detail": "Ukázka"
+          }
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "contractVersion": "cop-driver-features-v1",
+      "layerId": "public.safety.fire",
+      "generatedAt": "2026-12-13T08:15:00Z",
+      "validUntil": "2026-12-13T08:16:00Z",
+      "type": "FeatureCollection",
+      "features": [
+        {
+          "type": "Feature",
+          "id": "0",
+          "geometry": {
+            "type": "Point",
+            "coordinates": [
+              14.41,
+              50.08
+            ]
+          },
+          "properties": {
+            "title": "Požáry",
+            "source": "Syntetická ukázka",
+            "validUntil": "2026-12-13T08:16:00Z",
+            "observedAt": "2026-12-13T08:10:00Z",
+            "detail": "Ukázka"
+          }
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "contractVersion": "cop-driver-features-v1",
+      "layerId": "public.mobile.network",
+      "generatedAt": "2026-12-13T08:15:00Z",
+      "validUntil": "2026-12-13T08:16:00Z",
+      "type": "FeatureCollection",
+      "features": [
+        {
+          "type": "Feature",
+          "id": "0",
+          "geometry": {
+            "type": "Polygon",
+            "coordinates": [
+              [
+                [
+                  14.41,
+                  50.08
+                ],
+                [
+                  14.42,
+                  50.08
+                ],
+                [
+                  14.42,
+                  50.085
+                ],
+                [
+                  14.41,
+                  50.085
+                ],
+                [
+                  14.41,
+                  50.08
+                ]
+              ]
+            ]
+          },
+          "properties": {
+            "title": "Mobilní síť",
+            "source": "Syntetická ukázka",
+            "validUntil": "2026-12-13T08:16:00Z",
+            "observedAt": "2026-12-13T08:10:00Z",
+            "detail": "Ukázka"
+          }
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "contractVersion": "cop-driver-features-v1",
+      "layerId": "reference.infrastructure.healthcare",
+      "generatedAt": "2026-12-13T08:15:00Z",
+      "validUntil": "2026-12-13T08:16:00Z",
+      "type": "FeatureCollection",
+      "features": [
+        {
+          "type": "Feature",
+          "id": "0",
+          "geometry": {
+            "type": "Point",
+            "coordinates": [
+              14.41,
+              50.08
+            ]
+          },
+          "properties": {
+            "title": "Zdravotnictví",
+            "source": "Syntetická ukázka",
+            "validUntil": "2026-12-13T08:16:00Z",
+            "observedAt": "2026-12-13T08:10:00Z",
+            "detail": "Ukázka"
+          }
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "contractVersion": "cop-driver-features-v1",
+      "layerId": "public.outdoor.community_reports",
+      "generatedAt": "2026-12-13T08:15:00Z",
+      "validUntil": "2026-12-13T08:16:00Z",
+      "type": "FeatureCollection",
+      "features": [
+        {
+          "type": "Feature",
+          "id": "0",
+          "geometry": {
+            "type": "Point",
+            "coordinates": [
+              14.41,
+              50.08
+            ]
+          },
+          "properties": {
+            "title": "Komunitní hlášení",
+            "source": "Syntetická ukázka",
+            "validUntil": "2026-12-13T08:16:00Z",
+            "observedAt": "2026-12-13T08:10:00Z",
+            "detail": "Ukázka"
+          }
+        }
+      ],
+      "warnings": []
+    }
+  ]
+}

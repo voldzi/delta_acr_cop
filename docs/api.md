@@ -1,5 +1,10 @@
 # API
 
+[Driver layer selection and features](integration/45_JIZDA_DRIVER_LAYERS.md) use the authenticated driver catalog and one bounded viewport per request.
+
+[COP winter maintenance](integration/44_JIZDA_WINTER_ROADS.md) describes the
+authenticated, default-off viewport and optional per-route `winterRoads` field.
+
 Canonical ingest actor/classification/release-policy restrictions and the
 unchanged error envelope are documented in the
 [ingest contract](integration/03_INGEST_API_CONTRACT.md). Public map query,

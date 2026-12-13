@@ -1,5 +1,9 @@
 # Documentation Map
 
+[45. Driver layers](integration/45_JIZDA_DRIVER_LAYERS.md) covers the optional COP overlays and the mobile contract.
+
+[44. Winter maintenance for COP and Jízda](integration/44_JIZDA_WINTER_ROADS.md) documents the opt-in authenticated map and per-variant advisory contract.
+
 This repository keeps an established numbered documentation convention. The
 central application standards are satisfied through the mapping below; the
 flat files in this directory are stable entry points that point to the detailed

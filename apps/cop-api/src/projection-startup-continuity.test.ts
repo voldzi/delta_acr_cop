@@ -8,15 +8,16 @@ import { MemoryMobilityStore } from "./mobility-store.js";
 import type { TrackHistoryStore } from "./track-history-store.js";
 import { withEventProvenance } from "./provenance.js";
 import { AiContextIndex } from "./ai-context-index.js";
+import { SafetyDataSourceAdapter } from "./safety-data-source.js";
 import { MissionArenaSourceAdapter } from "./mission-arena-source.js";
 
 const instant = Date.parse("2026-10-29T12:00:00Z");
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
-async function fixture(failAfterSlowRead: false | "outage" | "advanced" = false, largeProjection = false) {
+async function fixture(failAfterSlowRead: false | "outage" | "advanced" = false, largeProjection = false, lateSafety = false) {
   for (const [key, value] of Object.entries({ NODE_ENV: "test", COP_DATABASE_URL: "", COP_AUTH_MODE: "oidc",
     COP_OIDC_ISSUER: "https://synthetic-startup.invalid/realms/cop", COP_ALLOW_LAB_TOKEN: "false", COP_WEB_BFF_SESSION_ENABLED: "false",
     COP_ACCOUNT_ERASURE_ENABLED: "false", COP_ACCOUNT_SAFETY_GUARD_REQUIRED: "false", COP_FLIGHT_DATA_ENABLED: "false",
-    COP_SITUATION_DATA_ENABLED: "false", COP_SAFETY_DATA_ENABLED: "false", COP_SIM_SEARCH_DATA_ENABLED: "false", COP_TAK_GATEWAY_ENABLED: "false",
+    COP_SITUATION_DATA_ENABLED: "false", COP_SAFETY_DATA_ENABLED: String(lateSafety), COP_SIM_SEARCH_DATA_ENABLED: "false", COP_TAK_GATEWAY_ENABLED: "false",
     COP_CSM_MESSAGING_ENABLED: "false", COP_AI_DEFAULT_PROVIDER: "mock", COP_AI_CONTEXT_INDEX_ENABLED: "true", COP_AI_SEMANTIC_RETRIEVAL_ENABLED: "false" })) vi.stubEnv(key, value);
   vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("No network in synthetic cold-start test"); }));
   let clock = instant, unavailable = false, advanced = false;
@@ -66,6 +67,24 @@ describe("public map catalog with a guarded Mission Arena projection", () => {
     await f.app.ready();
     return f;
   }
+  it.each([true,false])("checks a late safety catalog failure at write time (frontier available %s)", async available => {
+    vi.stubEnv("COP_PUBLIC_READ_ENABLED","true");
+    let expire = () => {};
+    // The adapter captures its prototype methods in the constructor.
+    const read=vi.spyOn(SafetyDataSourceAdapter.prototype,"fetchLayers").mockImplementation(async()=>{
+      expire();
+      throw new Error("Synthetic slow safety failure");
+    });
+    const f=await fixture(false,false,true);
+    try {
+      await f.app.ready();
+      expire = () => { f.advance(); if(!available) f.breakContinuity("advanced"); };
+      const result=await f.app.inject({url:"/api/v1/map/catalog"});
+      expect(read).toHaveBeenCalledOnce();
+      expect(result.statusCode).toBe(available?200:503);
+      expect(f.service.cachedGuardReady()).toBe(available);
+    } finally { await f.app.close(); }
+  });
   it("renews an expired observation for the first anonymous catalog read after idle", async () => {
     const f = await catalog();
     try {

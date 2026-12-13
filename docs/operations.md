@@ -1,5 +1,13 @@
 # Operations
 
+### Driver layers and catalog recovery
+
+Use a comma-separated allowlist of exact IDs in `COP_DRIVER_LAYERS`. An empty value disables the driver menu. When absent, the default set excludes nowcasts and community reports. The [driver contract](integration/45_JIZDA_DRIVER_LAYERS.md) lists the supported IDs. Enabling a layer also requires an online provider, a selectable enabled entry and attribution. Winter separately requires the existing authenticated winter switch. Change the server configuration through the approved configuration path, refresh the catalog and verify the authenticated viewport. Restore the prior list to withdraw an overlay. Old clients need one update to understand this contract.
+
+Catalog readers batch provider checks queued before a fresh durable observation begins. Calls arriving during verification wait for a separate observation. Recheck expired observations on health writes and retain the original five-second validity and rejection on a changed frontier. The API startup budget is 150 seconds. Verify after idle and with concurrent requests. For 503 responses distinguish the catalog response code from unrelated stream or history errors. Never restart a release whose pointer is still pending without first checking its actual container and readiness.
+
+The [winter overlay release procedure](integration/44_JIZDA_WINTER_ROADS.md) covers the default-off COP flag, SIM prerequisites, staged checks and rollback.
+
 The account-erasure completion candidate uses the explicit `database_v2` option
 in [ADR0055](adr/0055_DATABASE_ACCOUNT_ERASURE_RECOVERY.md). Configure independent
 `COP_ACCOUNT_SAFETY_GUARD_DATABASE_URL`, guard/store/incarnation IDs and verified

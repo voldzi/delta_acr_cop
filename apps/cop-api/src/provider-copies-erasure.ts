@@ -122,7 +122,12 @@ export class ProviderCopiesBoundary {
     const generation = this.generation;
     const call = { generation }; this.calls.add(call);
     try {
-      await this.guard?.refresh(); this.current(generation);
+      await this.guard?.refresh();
+      // A sibling may occupy the event loop past expiry between a successful
+      // shared observation and this continuation. Never retry a rejected check,
+      // adopt a new generation or extend a deadline. Verify afresh at most once.
+      if (this.guard && generation === this.generation && !this.guard.ready()) await this.guard.refresh();
+      this.current(generation);
       if (this.guard?.blocked(args)) throw new ProviderCopiesUnavailableError();
       return await context.run({ boundary: this, generation }, async () => {
         const value = await run(); await this.guard?.refresh(); this.current(generation);

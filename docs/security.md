@@ -1,5 +1,11 @@
 # Security
 
+Driver layer requests require COP authentication. Recheck the advertised layer, source, category and time on the server. Do not retain coordinates in request logs, return unfiltered provider payloads or forward user credentials to a provider.
+
+The [winter overlay](integration/44_JIZDA_WINTER_ROADS.md) requires an authenticated actor.
+The COP geographic credential is restricted to fixed internal service operations with
+redirects disabled. Never log the token, the viewport or a raw upstream response.
+
 The explicit account-safety database alternative is described in
 [ADR0055](adr/0055_DATABASE_ACCOUNT_ERASURE_RECOVERY.md). It trusts reviewed
 backend code and database administrators, uses separate append-only pseudonymous

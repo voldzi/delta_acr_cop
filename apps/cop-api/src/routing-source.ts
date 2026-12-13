@@ -3,6 +3,8 @@ import { validateVehicleProfileRequest, verifiedMappedCapabilities, verifyMapped
 import { verifyKnownClosuresResponse, type KnownClosures } from "./routing-known-closures.js";
 import { validateRoadTripRequest, verifyRoadTripResponse, verifiedCapabilities, type RoadTripCapabilities, validRoundabout, type RoadTrip, type RoadTripAssessment, type RoadTripRoundabout } from "./routing-trip.js";
 import { createSituationDataSourceConfigFromEnv } from "./situation-data-source.js";
+import { validWinterRoute, type WinterRoute } from "@cop/core/winter-roads";
+import type { WinterRoads } from "./winter-roads.js";
 
 export type RoutingProfileId =
   "car" | "emergency_vehicle" | "evacuation_walking" | "large_emergency_vehicle" | "offroad_4x4" | "walking" | string;
@@ -136,6 +138,7 @@ export interface RoutingStep extends Record<string, unknown> {
 }
 
 export interface RoutingRoute extends Record<string, unknown> {
+  winterRoads?: WinterRoute;
   arrival?: UserArrival;
   assessment?: RoadTripAssessment;
   mappedProfileAssessment?: MappedProfileAssessment;
@@ -212,14 +215,15 @@ export function createRoutingSourceConfigFromEnv(
 }
 
 export function createRoutingSourceFromEnv(
-  env: Record<string, string | undefined> = process.env
+  env: Record<string, string | undefined> = process.env,
+  winter?: WinterRoads
 ): RoutingSource | undefined {
   const config = createRoutingSourceConfigFromEnv(env);
-  return config.enabled ? new RoutingSourceAdapter(config) : undefined;
+  return config.enabled ? new RoutingSourceAdapter(config, winter?.accepts(config.baseUrl) ? winter : undefined) : undefined;
 }
 
 export class RoutingSourceAdapter implements RoutingSource {
-  constructor(readonly config: RoutingSourceConfig) {}
+  constructor(readonly config: RoutingSourceConfig, private readonly winter?: WinterRoads) {}
 
   async fetchProfiles(requestNow: Date): Promise<RoutingProfilesResponse> {
     return normalizeRoutingProfilesResponse(
@@ -230,17 +234,20 @@ export class RoutingSourceAdapter implements RoutingSource {
   async route(request: RoutingRouteRequest, requestNow: Date, context?: RoutingRequestContext): Promise<RoutingRouteResponse> {
     const normalized = normalizeRoutingRouteRequest({ ...request, alternatives: request.alternatives ?? 1 });
     const started = performance.now();
-    const response = await postRoutingJson(this.config, "alternatives", normalized, requestNow, context);
-    const receivedAt = new Date(requestNow.getTime() + Math.max(0, performance.now() - started));
-    return normalizeRoutingRouteResponse(response, normalized, receivedAt);
+    return this.fetchAlternatives(normalized, requestNow, started, context);
   }
 
   async alternatives(request: RoutingRouteRequest, requestNow: Date, context?: RoutingRequestContext): Promise<RoutingRouteResponse> {
     const normalized = normalizeRoutingRouteRequest(request);
     const started = performance.now();
-    const response = await postRoutingJson(this.config, "alternatives", normalized, requestNow, context);
+    return this.fetchAlternatives(normalized, requestNow, started, context);
+  }
+
+  private async fetchAlternatives(normalized: RoutingRouteRequest, requestNow: Date, started: number, context?: RoutingRequestContext) {
+    const winter = context && validRoutingCorrelation(context.correlationId) ? this.winter : undefined;
+    const response = await postRoutingJson(this.config, "alternatives", normalized, requestNow, context, winter);
     const receivedAt = new Date(requestNow.getTime() + Math.max(0, performance.now() - started));
-    return normalizeRoutingRouteResponse(response, normalized, receivedAt);
+    return normalizeRoutingRouteResponse(response, normalized, receivedAt, Boolean(winter));
   }
 
   async isochrone(request: Record<string, unknown>, requestNow: Date): Promise<Record<string, unknown>> {
@@ -359,7 +366,7 @@ function normalizeRoutingProfilesResponse(value: unknown): RoutingProfilesRespon
   };
 }
 
-function normalizeRoutingRouteResponse(value: unknown, request?: RoutingRouteRequest, now = new Date()): RoutingRouteResponse {
+function normalizeRoutingRouteResponse(value: unknown, request?: RoutingRouteRequest, now = new Date(), allowWinter = false): RoutingRouteResponse {
   if (!isRecord(value)) {
     throw new Error("Routing route response is not an object.");
   }
@@ -368,7 +375,12 @@ function normalizeRoutingRouteResponse(value: unknown, request?: RoutingRouteReq
   verifyUserArrivalResponse(value, request, now, hasKnownClosures);
   const receivedRoutes = Array.isArray(value.routes) ? (value.routes.filter(isRecord) as RoutingRoute[]) : [];
   if (request?.trip) verifyRoadTripResponse({ ...value, routes: receivedRoutes } as unknown as RoutingRouteResponse, request, now);
-  const routes = receivedRoutes.filter((route) => !isNonNavigableRoute(route));
+  const routes = receivedRoutes.filter((route) => !isNonNavigableRoute(route)).map((route) => {
+    if (!("winterRoads" in route) || (allowWinter && validWinterRoute(route.winterRoads, now.getTime()))) return route;
+    const copy = { ...route };
+    delete copy.winterRoads;
+    return copy;
+  });
   const omittedIds = new Set(
     receivedRoutes.filter(isNonNavigableRoute).flatMap((route) => optionalString(route.routeId) ?? [])
   );
@@ -504,13 +516,16 @@ async function postRoutingJson(
   path: string,
   body: unknown,
   requestNow: Date,
-  context?: RoutingRequestContext
+  context?: RoutingRequestContext,
+  winter?: WinterRoads
 ): Promise<unknown> {
-  return fetchJson(routingUrl(config, path), config, requestNow, {
+  const url = routingUrl(config, path);
+  return fetchJson(url, config, requestNow, {
     body: JSON.stringify(body),
     method: "POST",
+    ...(winter ? { redirect: "error", cache: "no-store" } : {}),
     ...(context && validRoutingCorrelation(context.correlationId)
-      ? { headers: { "X-Correlation-ID": context.correlationId } } : {})
+      ? { headers: { "X-Correlation-ID": context.correlationId, ...winter?.routeHeaders(url) } } : {})
   });
 }
 

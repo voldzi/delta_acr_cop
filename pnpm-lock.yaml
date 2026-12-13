@@ -120,6 +120,9 @@ importers:
       '@cop/canonical-model':
         specifier: workspace:*
         version: link:../../packages/canonical-model
+      '@cop/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@cop/ingest-contracts':
         specifier: workspace:*
         version: link:../../packages/ingest-contracts

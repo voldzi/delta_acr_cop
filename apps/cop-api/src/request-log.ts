@@ -8,6 +8,7 @@ export function safeRequestLog(request: {
   socket?: { remotePort?: number };
 }): Record<string, unknown> {
   const path = request.url.split(/[?#]/u, 1)[0] ?? "/";
+  if (path === "/api/v1/traffic/winter-maintenance" || path === "/api/v1/map/driver-features" || path === "/api/v1/map/driver-layers") return { method: request.method, url: path };
   if (path === "/api/v1/driver-measurements" || path.startsWith("/api/v1/driver-measurements/")) {
     const known = ["/api/v1/driver-measurements/v1/consent", "/api/v1/driver-measurements/v1/batches"];
     return { method: request.method, url: known.includes(path) ? path : "/api/v1/driver-measurements/[redacted]" };

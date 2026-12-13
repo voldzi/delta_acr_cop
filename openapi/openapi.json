@@ -913,6 +913,163 @@
         }
       }
     },
+    "/api/v1/map/driver-layers": {
+      "get": {
+        "tags": [
+          "Map Catalog"
+        ],
+        "summary": "List supported optional overlays for an authenticated driver",
+        "operationId": "getCopDriverLayers",
+        "description": "Private, no-store. Intersect server selection with client capabilities. No automatic navigation changes.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CorrelationIdHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Private driver map response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopDriverLayers"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/map/driver-features": {
+      "get": {
+        "tags": [
+          "Map Catalog"
+        ],
+        "summary": "Read a selected driver overlay within a bounded viewport",
+        "operationId": "getCopDriverFeatures",
+        "description": "One enabled non-winter layer per request. At most 50000 positions total. Use the dedicated winter endpoint for winter maintenance. Discard at expiry even offline.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CorrelationIdHeader"
+          },
+          {
+            "name": "layerId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "public.traffic.road_events",
+                "public.traffic.flow",
+                "public.weather.radar_precipitation",
+                "public.weather.radar_nowcast",
+                "public.safety.weather_alerts",
+                "public.weather.webcams",
+                "public.safety.flood",
+                "public.weather.wind_field",
+                "public.safety.fire",
+                "public.mobile.network",
+                "reference.infrastructure.healthcare",
+                "public.outdoor.community_reports"
+              ]
+            }
+          },
+          {
+            "name": "bbox",
+            "in": "query",
+            "required": true,
+            "description": "WGS84 west,south,east,north. Both spans positive and at most three degrees.",
+            "schema": {
+              "type": "string",
+              "maxLength": 116
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Private driver map response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopDriverFeatures"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/traffic/winter-maintenance": {
+      "get": {
+        "tags": [
+          "Map Catalog"
+        ],
+        "summary": "Read the authenticated winter road overlay for the visible map.",
+        "operationId": "getWinterMaintenance",
+        "description": "Requires an authenticated COP session or bearer and an enabled source. Supply only bbox. Up to 1500 features and 50000 positions total. Hide each item at validUntil even offline. A line is a maintenance plan, a point is a regional reference, never a plough passage or a guarantee of road conditions. Show attribution and Prague local times. On truncation zoom in.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CorrelationIdHeader"
+          },
+          {
+            "name": "bbox",
+            "in": "query",
+            "required": true,
+            "description": "WGS84 west,south,east,north in decimal degrees, strict ascending axes.",
+            "schema": {
+              "type": "string",
+              "maxLength": 116
+            },
+            "example": "14.405,50.075,14.438,50.09"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Private non-cacheable winter advisory.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopWinterRoads"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
     "/api/v1/map/catalog": {
       "get": {
         "tags": [
@@ -920,7 +1077,7 @@
         ],
         "summary": "Read source-neutral map catalog.",
         "operationId": "getMapCatalog",
-        "description": "Returns the authoritative COP map catalog. The catalog groups user-facing layers independently from provider internals, separates technical inputs from citizen-visible layers, and preserves provider/source provenance for diagnostics and future providers.\n",
+        "description": "Returns the authoritative COP map catalog. The catalog groups user-facing layers independently from provider internals, separates technical inputs from citizen-visible layers, and preserves provider/source provenance for diagnostics and future providers. The optional authenticated public.traffic.winter_maintenance layer uses style winter-roads-v1, starts hidden, and uses GET /api/v1/traffic/winter-maintenance only.",
         "parameters": [
           {
             "name": "includeDiagnostics",
@@ -31542,10 +31699,871 @@
         },
         "description": "Additive ordinary-routing evidence only; absence means unknown/not requested, never strict acceptance. observedAt is latest successful full snapshot confirmation, not event onset or physical observation. exclusions length equals appliedClosureCount and closureId values are unique. With unknown source direction, both-direction avoidance is explicitly conservative and requires individual review of an official whole-structure closure statement plus exact graph geometry. Every applied closure uses separately reviewed graph geometry and fresh full TEC membership. Coverage is always incomplete. Configured source/graph/engine/expiry failures return an error without a discarded-exclusion fallback."
       },
+      "SituationDataWinterPlan": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "advisoryOnly",
+          "kind",
+          "source",
+          "scope",
+          "priority",
+          "publishedAt",
+          "validUntil"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "enum": [
+              "sim-winter-roads-v1"
+            ]
+          },
+          "advisoryOnly": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "plan"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "tsk"
+            ]
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "segment"
+            ]
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "1A",
+              "1B",
+              "2",
+              "3",
+              "external",
+              "unmaintained",
+              "unclassified"
+            ]
+          },
+          "publishedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "validUntil": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "SituationDataWinterArea": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "advisoryOnly",
+          "kind",
+          "scope",
+          "source",
+          "featureId",
+          "region",
+          "section",
+          "surface",
+          "caution",
+          "observedAt",
+          "validFrom",
+          "validUntil"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "enum": [
+              "sim-winter-roads-v1"
+            ]
+          },
+          "advisoryOnly": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "area_report"
+            ]
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "area_reference"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "ndic_ddr"
+            ]
+          },
+          "featureId": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "section": {
+            "type": "string"
+          },
+          "surface": {
+            "type": "string",
+            "enum": [
+              "ice",
+              "snow",
+              "slush",
+              "wet",
+              "dry",
+              "other"
+            ]
+          },
+          "caution": {
+            "type": "boolean"
+          },
+          "observedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "validFrom": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "validUntil": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "SituationDataWinterMap": {
+        "description": "Advisory only. Plan priority is not a recorded pass. Area point is not an incident location. Drop on validUntil.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SituationDataWinterPlan"
+          },
+          {
+            "$ref": "#/components/schemas/SituationDataWinterArea"
+          }
+        ]
+      },
+      "SituationDataWinterRoute": {
+        "description": "Optional SIM advisory specific to this route variant. Ignore expired notices, including offline. Absence, unavailability and no nearby reports make no assertion about road safety. No effect on routing, ETA, traffic controls or voice.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "advisoryOnly",
+          "mapLayerId",
+          "status",
+          "truncated",
+          "notices"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "enum": [
+              "sim-winter-roads-v1"
+            ]
+          },
+          "advisoryOnly": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "mapLayerId": {
+            "type": "string",
+            "enum": [
+              "traffic.winter_maintenance"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "not_evaluated",
+              "unavailable",
+              "nearby_reports",
+              "no_nearby_reports"
+            ]
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "notices": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "scope",
+                "source",
+                "featureId",
+                "region",
+                "section",
+                "surface",
+                "caution",
+                "observedAt",
+                "validFrom",
+                "validUntil",
+                "distanceFromRouteM"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "area_report"
+                  ]
+                },
+                "scope": {
+                  "type": "string",
+                  "enum": [
+                    "area_reference"
+                  ]
+                },
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "ndic_ddr"
+                  ]
+                },
+                "featureId": {
+                  "type": "string"
+                },
+                "region": {
+                  "type": "string"
+                },
+                "section": {
+                  "type": "string"
+                },
+                "surface": {
+                  "type": "string",
+                  "enum": [
+                    "ice",
+                    "snow",
+                    "slush",
+                    "wet",
+                    "dry",
+                    "other"
+                  ]
+                },
+                "caution": {
+                  "type": "boolean"
+                },
+                "observedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "validFrom": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "validUntil": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "distanceFromRouteM": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 5000,
+                  "description": "Approximate distance to the area reference point, not to an obstacle."
+                }
+              }
+            }
+          }
+        }
+      },
+      "CopWinterFeature": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "type",
+          "geometry",
+          "properties"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "Feature"
+            ]
+          },
+          "geometry": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "type",
+                  "coordinates"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "Point"
+                    ]
+                  },
+                  "coordinates": {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "type": "number",
+                        "minimum": -180,
+                        "maximum": 180
+                      },
+                      {
+                        "type": "number",
+                        "minimum": -90,
+                        "maximum": 90
+                      }
+                    ],
+                    "minItems": 2,
+                    "maxItems": 2
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "type",
+                  "coordinates"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "LineString"
+                    ]
+                  },
+                  "coordinates": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 50000,
+                    "items": {
+                      "type": "array",
+                      "prefixItems": [
+                        {
+                          "type": "number",
+                          "minimum": -180,
+                          "maximum": 180
+                        },
+                        {
+                          "type": "number",
+                          "minimum": -90,
+                          "maximum": 90
+                        }
+                      ],
+                      "minItems": 2,
+                      "maxItems": 2
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "properties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "layer",
+              "layerId",
+              "providerLayerId",
+              "providerId",
+              "sourceId",
+              "category",
+              "label",
+              "featureId",
+              "observedAt",
+              "validUntil",
+              "severity",
+              "stale",
+              "confidence",
+              "license",
+              "providerProperties"
+            ],
+            "properties": {
+              "layer": {
+                "type": "string",
+                "enum": [
+                  "traffic"
+                ]
+              },
+              "layerId": {
+                "type": "string",
+                "enum": [
+                  "public.traffic.winter_maintenance"
+                ]
+              },
+              "providerLayerId": {
+                "type": "string",
+                "enum": [
+                  "traffic.winter_maintenance"
+                ]
+              },
+              "providerId": {
+                "type": "string",
+                "enum": [
+                  "sim.situation-data"
+                ]
+              },
+              "sourceId": {
+                "type": "string",
+                "enum": [
+                  "winter_maintenance"
+                ]
+              },
+              "category": {
+                "type": "string",
+                "enum": [
+                  "winter_area_report",
+                  "winter_plan"
+                ]
+              },
+              "label": {
+                "type": "string"
+              },
+              "featureId": {
+                "type": "string"
+              },
+              "observedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "validUntil": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "severity": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "advisory"
+                ]
+              },
+              "stale": {
+                "type": "boolean",
+                "const": false
+              },
+              "confidence": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "license": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "attribution"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "attribution": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string",
+                    "enum": [
+                      "https://creativecommons.org/licenses/by/4.0/"
+                    ]
+                  }
+                }
+              },
+              "providerProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "winterRoads"
+                ],
+                "properties": {
+                  "winterRoads": {
+                    "$ref": "#/components/schemas/SituationDataWinterMap"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "CopDriverLayers": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "contractVersion",
+          "generatedAt",
+          "validUntil",
+          "layers"
+        ],
+        "properties": {
+          "contractVersion": {
+            "type": "string",
+            "enum": [
+              "cop-driver-layers-v1"
+            ]
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "validUntil": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "layers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "layerId",
+                "label",
+                "attribution",
+                "defaultVisible"
+              ],
+              "properties": {
+                "layerId": {
+                  "type": "string",
+                  "enum": [
+                    "public.traffic.road_events",
+                    "public.traffic.flow",
+                    "public.traffic.winter_maintenance",
+                    "public.weather.radar_precipitation",
+                    "public.weather.radar_nowcast",
+                    "public.safety.weather_alerts",
+                    "public.weather.webcams",
+                    "public.safety.flood",
+                    "public.weather.wind_field",
+                    "public.safety.fire",
+                    "public.mobile.network",
+                    "reference.infrastructure.healthcare",
+                    "public.outdoor.community_reports"
+                  ]
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "attribution": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "defaultVisible": {
+                  "type": "boolean",
+                  "enum": [
+                    false
+                  ]
+                }
+              }
+            },
+            "minItems": 0,
+            "maxItems": 13
+          }
+        }
+      },
+      "CopDriverFeatures": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "contractVersion",
+          "layerId",
+          "generatedAt",
+          "validUntil",
+          "type",
+          "features",
+          "warnings"
+        ],
+        "properties": {
+          "contractVersion": {
+            "type": "string",
+            "enum": [
+              "cop-driver-features-v1"
+            ]
+          },
+          "layerId": {
+            "type": "string",
+            "enum": [
+              "public.traffic.road_events",
+              "public.traffic.flow",
+              "public.weather.radar_precipitation",
+              "public.weather.radar_nowcast",
+              "public.safety.weather_alerts",
+              "public.weather.webcams",
+              "public.safety.flood",
+              "public.weather.wind_field",
+              "public.safety.fire",
+              "public.mobile.network",
+              "reference.infrastructure.healthcare",
+              "public.outdoor.community_reports"
+            ]
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "validUntil": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "FeatureCollection"
+            ]
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id",
+                "geometry",
+                "properties"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Feature"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "geometry": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "type",
+                        "coordinates"
+                      ],
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "Point"
+                          ]
+                        },
+                        "coordinates": {
+                          "type": "array",
+                          "minItems": 2,
+                          "maxItems": 2,
+                          "items": {
+                            "type": "number"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "type",
+                        "coordinates"
+                      ],
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "LineString"
+                          ]
+                        },
+                        "coordinates": {
+                          "type": "array",
+                          "items": {
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": 2,
+                            "items": {
+                              "type": "number"
+                            }
+                          },
+                          "minItems": 2,
+                          "maxItems": 50000
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "type",
+                        "coordinates"
+                      ],
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "Polygon"
+                          ]
+                        },
+                        "coordinates": {
+                          "type": "array",
+                          "items": {
+                            "type": "array",
+                            "items": {
+                              "type": "array",
+                              "minItems": 2,
+                              "maxItems": 2,
+                              "items": {
+                                "type": "number"
+                              }
+                            },
+                            "minItems": 4,
+                            "maxItems": 50000
+                          },
+                          "minItems": 1,
+                          "maxItems": 12500
+                        }
+                      }
+                    }
+                  ]
+                },
+                "properties": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "title",
+                    "source",
+                    "validUntil"
+                  ],
+                  "properties": {
+                    "title": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    },
+                    "source": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    },
+                    "detail": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    },
+                    "validUntil": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "observedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "imagePath": {
+                      "type": "string",
+                      "maxLength": 4096,
+                      "pattern": "^/api/v1/(map/raster-overlay|weather/webcam-proxy)\\?url="
+                    }
+                  }
+                }
+              }
+            },
+            "minItems": 0,
+            "maxItems": 250
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "FILTERED",
+                "TRUNCATED"
+              ]
+            },
+            "minItems": 0,
+            "maxItems": 3
+          }
+        }
+      },
+      "CopWinterRoads": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "contractVersion",
+          "type",
+          "generatedAt",
+          "features",
+          "warnings"
+        ],
+        "properties": {
+          "contractVersion": {
+            "type": "string",
+            "enum": [
+              "cop-winter-roads-v1"
+            ]
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "FeatureCollection"
+            ]
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "features": {
+            "type": "array",
+            "maxItems": 1500,
+            "items": {
+              "$ref": "#/components/schemas/CopWinterFeature"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": [
+                "NDIC_WINTER_NOT_CONFIGURED",
+                "WINTER_VIEW_TRUNCATED",
+                "WINTER_DATA_FILTERED"
+              ]
+            }
+          }
+        }
+      },
       "RoutingRoute": {
         "type": "object",
         "additionalProperties": true,
         "properties": {
+          "winterRoads": {
+            "$ref": "#/components/schemas/SituationDataWinterRoute"
+          },
           "knownClosures": {
             "$ref": "#/components/schemas/RoutingKnownClosures"
           },

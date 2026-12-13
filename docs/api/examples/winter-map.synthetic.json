@@ -1,0 +1,101 @@
+{
+  "type": "FeatureCollection",
+  "generatedAt": "2026-12-13T08:00:00Z",
+  "features": [
+    {
+      "id": "winter:ndic:synthetic",
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          14.42,
+          50.08
+        ]
+      },
+      "properties": {
+        "layer": "traffic",
+        "layerId": "public.traffic.winter_maintenance",
+        "providerLayerId": "traffic.winter_maintenance",
+        "providerId": "sim.situation-data",
+        "sourceId": "winter_maintenance",
+        "category": "winter_area_report",
+        "label": "TEST | Testovací oblast: rozbředlý sníh",
+        "featureId": "winter:ndic:synthetic",
+        "observedAt": "2026-12-13T08:00:00Z",
+        "validUntil": "2026-12-13T09:00:00Z",
+        "severity": "advisory",
+        "stale": false,
+        "confidence": 0.8,
+        "license": {
+          "name": "Synthetic",
+          "attribution": "SIM TEST – syntetická data"
+        },
+        "providerProperties": {
+          "winterRoads": {
+            "version": "sim-winter-roads-v1",
+            "advisoryOnly": true,
+            "validUntil": "2026-12-13T09:00:00Z",
+            "kind": "area_report",
+            "scope": "area_reference",
+            "source": "ndic_ddr",
+            "featureId": "winter:ndic:synthetic",
+            "region": "Testovací oblast",
+            "section": "Silnice I. třídy",
+            "surface": "slush",
+            "caution": true,
+            "observedAt": "2026-12-13T08:00:00Z",
+            "validFrom": "2026-12-13T08:00:00Z"
+          }
+        }
+      }
+    },
+    {
+      "id": "winter:tsk:synthetic",
+      "type": "Feature",
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            14.418,
+            50.08
+          ],
+          [
+            14.421,
+            50.081
+          ]
+        ]
+      },
+      "properties": {
+        "layer": "traffic",
+        "layerId": "public.traffic.winter_maintenance",
+        "providerLayerId": "traffic.winter_maintenance",
+        "providerId": "sim.situation-data",
+        "sourceId": "winter_maintenance",
+        "category": "winter_plan",
+        "label": "TEST | Plán údržby: pořadí 1B",
+        "featureId": "winter:tsk:synthetic",
+        "observedAt": "2026-12-13T08:00:00Z",
+        "validUntil": "2026-12-13T09:00:00Z",
+        "severity": "info",
+        "stale": false,
+        "confidence": 1,
+        "license": {
+          "name": "Synthetic",
+          "attribution": "SIM TEST – syntetická data"
+        },
+        "providerProperties": {
+          "winterRoads": {
+            "version": "sim-winter-roads-v1",
+            "advisoryOnly": true,
+            "validUntil": "2026-12-13T09:00:00Z",
+            "kind": "plan",
+            "source": "tsk",
+            "scope": "segment",
+            "priority": "1B",
+            "publishedAt": "2026-12-13T08:00:00Z"
+          }
+        }
+      }
+    }
+  ]
+}

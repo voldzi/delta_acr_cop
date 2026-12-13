@@ -12,6 +12,7 @@
   "dependencies": {
     "@cop/ai-gateway": "workspace:*",
     "@cop/canonical-model": "workspace:*",
+    "@cop/core": "workspace:*",
     "@cop/ingest-contracts": "workspace:*",
     "@cop/nato-symbol-renderer": "workspace:*",
     "@cop/policy-engine": "workspace:*",
