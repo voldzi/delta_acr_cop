@@ -31,27 +31,35 @@ export async function readStoredRoomTimeline(ownerId: string, roomId: string): P
     const records = await idbRequestToPromise<StoredTimelineCacheRecord[]>(
       transaction.objectStore(timelineCacheStoreName).index("roomKey").getAll(IDBKeyRange.only(roomKey))
     );
-    return normalizeStoredTimeline(records.map((record) => record.message));
+    const messages = normalizeStoredTimeline(records.map((record) => record.message));
+    return messages.length > 0 ? messages : readStoredRoomTimelineFromLocalStorage(ownerId, roomId);
   } catch {
     return readStoredRoomTimelineFromLocalStorage(ownerId, roomId);
   }
 }
 
-export async function writeStoredRoomTimeline(
+export async function removeStoredRoomTimelineMessage(
   ownerId: string,
   roomId: string,
-  messages: MatrixTimelineMessage[]
+  eventId: string
 ): Promise<void> {
-  const readableMessages = normalizeStoredTimeline(messages);
-  if (readableMessages.length === 0) {
-    return;
-  }
   try {
     const database = await openTimelineCacheDatabase();
-    await replaceIndexedDbRoomTimeline(database, ownerId, roomId, readableMessages);
-    return;
+    const transaction = database.transaction(timelineCacheStoreName, "readwrite");
+    const key = timelineMessageCacheKey(stableTimelineStoragePart(ownerId), roomId, eventId);
+    await idbRequestToPromise(transaction.objectStore(timelineCacheStoreName).delete(key));
   } catch {
-    writeStoredRoomTimelineToLocalStorage(ownerId, roomId, readableMessages);
+    // Restricted browsers can have only the legacy localStorage cache.
+  }
+  try {
+    const key = localStorageTimelineKey(ownerId, roomId);
+    const stored = readStoredRoomTimelineFromLocalStorage(ownerId, roomId);
+    const remaining = stored.filter((message) => message.eventId !== eventId);
+    if (stored.length === remaining.length) return;
+    if (remaining.length === 0) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, JSON.stringify(remaining));
+  } catch {
+    // Keep the server-side redaction successful when browser storage is blocked.
   }
 }
 
@@ -74,48 +82,6 @@ export async function deleteStoredRoomTimeline(ownerId: string, roomId: string):
 
 function normalizeStoredTimeline(messages: MatrixTimelineMessage[]): MatrixTimelineMessage[] {
   return selectReadableTimelineMessagesForStorage(messages, maxStoredTimelineMessagesPerRoom);
-}
-
-async function replaceIndexedDbRoomTimeline(
-  database: IDBDatabase,
-  ownerId: string,
-  roomId: string,
-  messages: MatrixTimelineMessage[]
-): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const ownerKey = stableTimelineStoragePart(ownerId);
-    const roomKey = timelineRoomKey(ownerId, roomId);
-    const transaction = database.transaction(timelineCacheStoreName, "readwrite");
-    const store = transaction.objectStore(timelineCacheStoreName);
-    const existingKeysRequest = store.index("roomKey").getAllKeys(IDBKeyRange.only(roomKey));
-    transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(transaction.error ?? new Error("Timeline cache transaction was aborted."));
-    transaction.onerror = () => reject(transaction.error ?? new Error("Timeline cache transaction failed."));
-    existingKeysRequest.onerror = () =>
-      reject(existingKeysRequest.error ?? new Error("Timeline cache keys could not be read."));
-    existingKeysRequest.onsuccess = () => {
-      const nextKeys = new Set(messages.map((message) => timelineMessageCacheKey(ownerKey, roomId, message.eventId)));
-      for (const existingKey of existingKeysRequest.result) {
-        if (typeof existingKey === "string" && !nextKeys.has(existingKey)) {
-          store.delete(existingKey);
-        }
-      }
-      const updatedAtMs = Date.now();
-      for (const message of messages) {
-        const cacheKey = timelineMessageCacheKey(ownerKey, roomId, message.eventId);
-        store.put({
-          cacheKey,
-          eventId: message.eventId,
-          message,
-          ownerKey,
-          roomId,
-          roomKey,
-          timestampMs: finiteTimestampMs(message.timestamp),
-          updatedAtMs
-        } satisfies StoredTimelineCacheRecord);
-      }
-    };
-  });
 }
 
 async function deleteIndexedDbRoomTimeline(database: IDBDatabase, ownerId: string, roomId: string): Promise<void> {
@@ -190,18 +156,6 @@ function readStoredRoomTimelineFromLocalStorage(ownerId: string, roomId: string)
   }
 }
 
-function writeStoredRoomTimelineToLocalStorage(
-  ownerId: string,
-  roomId: string,
-  messages: MatrixTimelineMessage[]
-): void {
-  try {
-    window.localStorage.setItem(localStorageTimelineKey(ownerId, roomId), JSON.stringify(messages));
-  } catch {
-    // localStorage is only a fallback for browsers that deny IndexedDB.
-  }
-}
-
 function parseTimelineMessages(value: unknown[]): MatrixTimelineMessage[] {
   return value.filter(isMatrixTimelineMessage);
 }
@@ -235,9 +189,4 @@ function timelineMessageCacheKey(ownerKey: string, roomId: string, eventId: stri
 
 function stableTimelineStoragePart(value: string): string {
   return encodeURIComponent(value.trim() || "unknown");
-}
-
-function finiteTimestampMs(timestamp: string): number {
-  const parsed = Date.parse(timestamp);
-  return Number.isFinite(parsed) ? parsed : 0;
 }

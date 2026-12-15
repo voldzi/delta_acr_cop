@@ -68,7 +68,7 @@ describe("publishChatUnreadCount", () => {
 });
 
 describe("publishChatSummarySnapshot", () => {
-  it("persists a cop-chat:summary payload and keeps unread count readable", () => {
+  it("persists only the unread count and discards older detailed snapshots", () => {
     publishChatSummarySnapshot({
       syncState: "ready",
       totalUnread: 3,
@@ -76,16 +76,18 @@ describe("publishChatSummarySnapshot", () => {
     });
     const raw = window.localStorage.getItem(unreadStorageKey);
     expect(raw).toBeTruthy();
-    const payload = JSON.parse(raw as string) as { totalUnread: number; type: string };
-    expect(payload.type).toBe("cop-chat:summary");
-    expect(payload.totalUnread).toBe(3);
+    const payload = JSON.parse(raw as string) as { count: number; type: string };
+    expect(payload.type).toBe("cop-chat:unread");
+    expect(payload.count).toBe(3);
+    expect(raw).not.toContain("!ops");
     expect(readStoredChatUnreadCount()).toBe(3);
-    expect(readStoredChatSummarySnapshot()?.unreadRooms).toEqual([{ selection: "!ops", title: "Ops", unreadCount: 3 }]);
+    expect(readStoredChatSummarySnapshot()).toBeNull();
   });
 });
 
 describe("publishChatVoiceCallSnapshot", () => {
-  it("persists a cop-chat:voice-call payload under the call storage key", () => {
+  it("does not leave an incoming call and its participants on disk", () => {
+    window.localStorage.setItem(voiceCallStorageKey, "legacy call");
     publishChatVoiceCallSnapshot({
       callId: "call-1",
       direction: "incoming",
@@ -94,18 +96,8 @@ describe("publishChatVoiceCallSnapshot", () => {
       title: "Ops"
     });
     const raw = window.localStorage.getItem(voiceCallStorageKey);
-    expect(raw).toBeTruthy();
-    const payload = JSON.parse(raw as string) as { callId: string; phase: string; type: string };
-    expect(payload.type).toBe("cop-chat:voice-call");
-    expect(payload.callId).toBe("call-1");
-    expect(payload.phase).toBe("ringing");
-    expect(readStoredChatVoiceCallSnapshot()).toMatchObject({
-      callId: "call-1",
-      direction: "incoming",
-      phase: "ringing",
-      roomId: "!ops",
-      title: "Ops"
-    });
+    expect(raw).toBeNull();
+    expect(readStoredChatVoiceCallSnapshot()).toBeNull();
   });
 });
 

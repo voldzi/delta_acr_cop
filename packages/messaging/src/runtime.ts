@@ -55,7 +55,7 @@ export function publishChatSummarySnapshot(input: {
   unreadRooms?: ChatSummaryMessage["unreadRooms"];
 }): void {
   const payload = encodeChatSummary(input);
-  publishChatBridgePayload(payload);
+  publishChatBridgePayload(payload, encodeChatUnread(payload.totalUnread));
 }
 
 export function publishChatVoiceCallSnapshot(input: {
@@ -69,18 +69,21 @@ export function publishChatVoiceCallSnapshot(input: {
   title?: string;
 }): void {
   const payload = encodeChatVoiceCall(input);
-  publishChatBridgePayload(payload, chatVoiceCallStorageKey);
+  publishChatBridgePayload(payload, null);
 }
 
 function publishChatBridgePayload(
   payload: ChatSummaryMessage | ChatVoiceCallMessage | ReturnType<typeof encodeChatUnread>,
-  storageKey = chatUnreadStorageKey
+  storedPayload: typeof payload | null = payload
 ): void {
   if (window.parent !== window) {
     window.parent.postMessage(payload, window.location.origin);
   }
   try {
-    window.localStorage.setItem(storageKey, JSON.stringify(payload));
+    if (storedPayload) {
+      window.localStorage.setItem(chatUnreadStorageKey, JSON.stringify(storedPayload));
+    }
+    window.localStorage.removeItem(chatVoiceCallStorageKey);
   } catch {
     // Same-origin host bridge sync is best effort; chat must keep working when storage is blocked.
   }
@@ -145,7 +148,11 @@ export function readStoredChatUnreadCount(): number | null {
 export function readStoredChatSummarySnapshot(): ChatSummaryMessage | null {
   try {
     const stored = window.localStorage.getItem(chatUnreadStorageKey);
-    return stored ? decodeChatSummary(JSON.parse(stored) as unknown) : null;
+    const snapshot = stored ? decodeChatSummary(JSON.parse(stored) as unknown) : null;
+    if (!snapshot) return null;
+    const summary = { ...snapshot, unreadRooms: [] };
+    if (snapshot.unreadRooms.length > 0) window.localStorage.setItem(chatUnreadStorageKey, JSON.stringify(summary));
+    return summary;
   } catch {
     return null;
   }
@@ -153,10 +160,19 @@ export function readStoredChatSummarySnapshot(): ChatSummaryMessage | null {
 
 export function readStoredChatVoiceCallSnapshot(): ChatVoiceCallMessage | null {
   try {
-    const stored = window.localStorage.getItem(chatVoiceCallStorageKey);
-    return stored ? decodeChatVoiceCall(JSON.parse(stored) as unknown) : null;
+    window.localStorage.removeItem(chatVoiceCallStorageKey);
   } catch {
-    return null;
+    // Older clients may have stored a call snapshot.
+  }
+  return null;
+}
+
+export function clearStoredChatBridgeSnapshots(): void {
+  try {
+    window.localStorage.removeItem(chatUnreadStorageKey);
+    window.localStorage.removeItem(chatVoiceCallStorageKey);
+  } catch {
+    // Blocked storage cannot participate in the bridge.
   }
 }
 

@@ -7,6 +7,13 @@ message row is visible in the foreground. An embedded panel hidden by the host
 keeps synchronizing without acknowledging the event. The Matrix client checks
 the event ID again after joining the room.
 
+The web chat keeps its new readable timeline in memory. An older local
+timeline can be read after the current Matrix session has established room
+membership. The migration preserves those older copies because an individual
+browser may still need them for recovery. The persistent bridge keeps only
+the unread count. Conversation previews and call snapshots use the live
+bridge, and account changes clear the bridge state on disk.
+
 If report media initialization fails, the dependency check and attachment
 routes can recover by verifying the configured bucket with a signed HEAD.
 Concurrent requests share the probe and failures are retried at most once
