@@ -13,6 +13,10 @@ Concurrent requests share the probe and failures are retried at most once
 every 30 seconds. Recovery cannot create a bucket and does not attest erasure
 readiness. Use the individual `media-storage` dependency result to monitor it.
 
+The [December 2026 Messaging recovery](deployment/messaging-recovery-20261215/README.md)
+records the four Synapse cursor repairs, the startup failure detected during
+the first restart and the successful forward-only sequence repair.
+
 ### Driver layers and catalog recovery
 
 Use a comma-separated allowlist of exact IDs in `COP_DRIVER_LAYERS`. An empty value disables the driver menu. When absent, the default set excludes nowcasts and community reports. The [driver contract](integration/45_JIZDA_DRIVER_LAYERS.md) lists the supported IDs. Enabling a layer also requires an online provider, a selectable enabled entry and attribution. Winter separately requires the existing authenticated winter switch. Change the server configuration through the approved configuration path, refresh the catalog and verify the authenticated viewport. Restore the prior list to withdraw an overlay. Old clients need one update to understand this contract.
