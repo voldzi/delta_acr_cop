@@ -1,12 +1,8 @@
 import type { SituationFeature } from "./cop-data";
+import { floodAssemblyPoint, floodExerciseArea, floodExerciseView, floodUnderpass } from "./flood-exercise";
 
 export const publicFloodDemoScenarioId = "flood-central-bohemia";
-export const publicFloodDemoView = {
-  bearing: 0,
-  center: [14.405, 50.075] as [number, number],
-  pitch: 0,
-  zoom: 10.1
-};
+export const publicFloodDemoView = floodExerciseView;
 
 export type PublicFloodDemoStep = 0 | 1 | 2 | 3 | 4;
 
@@ -29,8 +25,8 @@ export function publicFloodDemoFeatures(step: PublicFloodDemoStep): SituationFea
           [
             [14.374, 50.166],
             [14.389, 50.175],
-            [14.419, 50.16],
-            [14.423, 50.146],
+            [14.405, 50.16],
+            [14.403, 50.146],
             [14.394, 50.141],
             [14.374, 50.166]
           ]
@@ -50,7 +46,7 @@ export function publicFloodDemoFeatures(step: PublicFloodDemoStep): SituationFea
     },
     {
       type: "Feature",
-      geometry: { type: "Point", coordinates: [14.3974, 50.1585] },
+      geometry: { type: "Point", coordinates: [14.3884, 50.1635] },
       properties: {
         ...syntheticProperties,
         areaName: "Modelový prostor u Roztok",
@@ -67,7 +63,7 @@ export function publicFloodDemoFeatures(step: PublicFloodDemoStep): SituationFea
     },
     {
       type: "Feature",
-      geometry: { type: "Point", coordinates: [14.392, 49.9781] },
+      geometry: { type: "Point", coordinates: [...floodUnderpass] },
       properties: {
         ...syntheticProperties,
         category: "road_blockage",
@@ -81,7 +77,7 @@ export function publicFloodDemoFeatures(step: PublicFloodDemoStep): SituationFea
     },
     {
       type: "Feature",
-      geometry: { type: "Point", coordinates: [14.414, 50.0912] },
+      geometry: { type: "Point", coordinates: [...floodAssemblyPoint] },
       properties: {
         ...syntheticProperties,
         category: "volunteer_point",
@@ -98,10 +94,10 @@ export function publicFloodDemoFeatures(step: PublicFloodDemoStep): SituationFea
   if (step >= 2) {
     features.push({
       type: "Feature",
-      geometry: { type: "Point", coordinates: [14.418, 50.145] },
+      geometry: { type: "Point", coordinates: [14.3974, 50.152] },
       properties: {
         ...syntheticProperties,
-        areaName: "Modelové dolní nábřeží u Roztok",
+        areaName: floodExerciseArea,
         category: "municipal_notice",
         description: "Modelově schválené sdělení fiktivní obce. Úplný text a platnost jsou v panelu.",
         featureId: "public-demo:municipal-notice",

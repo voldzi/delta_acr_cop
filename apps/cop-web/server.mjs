@@ -281,6 +281,7 @@ function shouldFallbackToIndex(pathname) {
   // Preserve actual app entry routes; unknown paths must not produce soft 404s.
   return (
     pathname === "/" ||
+    pathname === "/cviceni/povoden" ||
     pathname === "/chat" ||
     pathname.startsWith("/chat/") ||
     pathname === "/xr" ||

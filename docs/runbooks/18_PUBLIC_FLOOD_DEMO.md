@@ -1,5 +1,33 @@
 # Veřejná povodňová ukázka v mapě COP
 
+## Nácvik předvádějícího
+
+Na pracovní ploše otevřete **Předvést**, případně použijte
+[cvičení Povodeň](https://cop.zeleznalady.cz/cviceni/povoden). Nácvik
+otevře oddělenou kartu. Po ukončení se vraťte do původní karty.
+
+1. Spusťte scénář. Porovnejte dvě hlášení o podjezdu a samostatný
+   záznam o shromaždišti. Převezměte cvičný incident.
+2. Uložte úkol. Zvolte **Zakreslit úsek**, přidejte dva nebo více bodů
+   na mapě a zákres potvrďte. Při dotazu z publika obnovte mapový výřez
+   pomocí **Zpět na scénu**. Tlačítko **Zpět** mění krok průvodce.
+3. Připravte modelové sdělení a přečtěte ho. V posledním kroku uveďte
+   čas posledního ověření a neznámý současný stav.
+
+Nácvik využívá výhradně cvičné polohy v okolí Roztok. Po obnovení karty
+se zachová krok, uložený zákres i text cvičného úkolu, pokud prohlížeč
+povoluje úložiště relace. Cvičení lze na konci vyčistit. Karta nevyžaduje
+oprávnění k provozním datům, výstupy neposílá do COP API ani do chatu.
+Pro případ problému s internetem připravte snímek nebo kartu s textem.
+Výpadek ve scénáři je modelový. Návštěvnost cvičného režimu se neměří.
+
+Pro živé týmové předvedení ověřte v odděleném testovacím prostředí
+dvěma oprávněnými účty skutečné uložení a přečtení zákresu. Ve webu je
+výchozí volba **Jen já**. Skupinu lze zvolit pro příští zákres v rozbalené
+paletě. Server ověřuje členství. Přijetí zprávy v chatu potvrzuje příjemce.
+
+## Veřejný průchod
+
 Veřejný vstup po nasazení webové služby:
 `https://cop.zeleznalady.cz/demo/flood-central-bohemia`.
 Původní `/ardos-demo/` přesměrovává na tento vstup. Návštěvník bez účtu

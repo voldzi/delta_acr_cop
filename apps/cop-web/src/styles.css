@@ -7090,6 +7090,19 @@ h1 {
   box-shadow: none;
 }
 
+.map-sketch-audience {
+  order: 3;
+  padding: 6px 9px;
+  color: #e8f1f7;
+  background: #122432;
+  pointer-events: auto;
+}
+
+.map-sketch-audience select {
+  color: inherit;
+  background: #183143;
+}
+
 .map-sketch-palette.collapsed .map-sketch-tool-button.compact {
   display: none;
 }
@@ -7333,8 +7346,8 @@ h1 {
   }
 
   .shell.app-shell-v2 .map-sketch-palette.collapsed {
-    left: -52px;
-    bottom: 58px;
+    left: 12px;
+    bottom: 64px;
     width: 44px;
     max-width: 44px;
     z-index: 45;

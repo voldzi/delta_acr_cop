@@ -11,8 +11,8 @@ assert.match(bridge, /autoClick: false,\s+captureTitle: false,\s+captureReferrer
 assert.match(bridge, /credentials: "omit",\s+offline: "discard"/u);
 assert.match(
   demo,
-  /React\.useEffect\(\(\) => \{\s+observePublicDemoPageview\(\)/u,
-  "Public demo mount must invoke the bridge"
+  /React\.useEffect\(\(\) => \{\s+if \(exercise\) return;\s+observePublicDemoPageview\(\)/u,
+  "Only the public demo may invoke the analytics bridge"
 );
 assert.match(demo, /<PublicAnalyticsNotice\s*\/>/u, "Keep the gated privacy notice in the demo");
 assert.match(

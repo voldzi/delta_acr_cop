@@ -838,7 +838,9 @@ interface CopMapProps {
   sketchDrawings?: SketchDrawingFeature[];
   sketchMode?: SketchToolMode;
   selectedSketchDrawingId?: string | null;
-  onCreateSketchDrawing?: (input: CreateSketchDrawingRequest) => void;
+  sketchAudience?: React.ReactNode;
+  sketchSaveError?: string;
+  onCreateSketchDrawing?: (input: CreateSketchDrawingRequest) => boolean | Promise<boolean>;
   onDeleteSketchDrawing?: (drawingId: string) => void;
   onSelectSketchDrawing?: (drawing: SketchDrawingFeature | null) => void;
   onSketchModeChange?: (mode: SketchToolMode) => void;
@@ -1030,6 +1032,8 @@ function CopMapComponent({
   radioPointPickLabel,
   sketchDrawings = [],
   sketchMode = "pan",
+  sketchAudience,
+  sketchSaveError,
   selectedSketchDrawingId = null,
   onCreateSketchDrawing,
   onDeleteSketchDrawing,
@@ -1129,6 +1133,8 @@ function CopMapComponent({
   const [hoveredObjectId, setHoveredObjectId] = React.useState<string | undefined>();
   const [zoneDraftPoints, setZoneDraftPoints] = React.useState<Array<{ lat: number; lon: number }>>([]);
   const [sketchDraftPoints, setSketchDraftPoints] = React.useState<Array<{ lat: number; lon: number }>>([]);
+  const [sketchSaving, setSketchSaving] = React.useState(false);
+  const sketchSavingRef = React.useRef(false);
   const [selectedSharedLiveLocationId, setSelectedSharedLiveLocationId] = React.useState<string | null>(null);
 
   React.useEffect(
@@ -4384,7 +4390,11 @@ function CopMapComponent({
                 ? (sketchSymbolPresets.find((candidate) => candidate.iconId === "note") ?? defaultSketchSymbol)
                 : sketchSymbolRef.current;
             const style = sketchStyleSettingsRef.current;
-            onCreateSketchDrawingRef.current?.({
+            const createDrawing = onCreateSketchDrawingRef.current;
+            if (!createDrawing || sketchSavingRef.current) return;
+            sketchSavingRef.current = true;
+            setSketchSaving(true);
+            void Promise.resolve(createDrawing({
               geometry: { coordinates: [event.lngLat.lng, event.lngLat.lat], type: "Point" },
               kind,
               label: activeSketchMode === "text" ? "Popisek" : preset.label,
@@ -4392,11 +4402,16 @@ function CopMapComponent({
               style,
               symbol: sketchPresetToSymbolInput(preset),
               visibility: "private"
+            })).then((saved) => {
+              if (saved && sketchModeRef.current === activeSketchMode) onSketchModeChangeRef.current?.("select");
+            }).finally(() => {
+              sketchSavingRef.current = false;
+              setSketchSaving(false);
             });
-            onSketchModeChangeRef.current?.("select");
             return;
           }
           if (isSketchDraftMode(activeSketchMode)) {
+            if (sketchSavingRef.current) return;
             setSketchDraftPoints((current) =>
               [...current, { lat: event.lngLat.lat, lon: event.lngLat.lng }].slice(0, 200)
             );
@@ -5348,7 +5363,9 @@ function CopMapComponent({
     });
   }, [editingZone, editingZonePoints, selectedEditVertexIndex]);
 
-  const finishSketchDraft = React.useCallback(() => {
+  const finishSketchDraft = React.useCallback(async () => {
+    const createDrawing = onCreateSketchDrawingRef.current;
+    if (!createDrawing || sketchSavingRef.current) return;
     const mode = sketchModeRef.current;
     const minimum = mode === "polygon" ? 3 : 2;
     if (sketchDraftPoints.length < minimum) {
@@ -5372,7 +5389,10 @@ function CopMapComponent({
     const measuredKm = measureSketchLine(draftLineCoordinates);
     const style = sketchStyleSettingsRef.current;
     const pattern = sketchFillPatternRef.current;
-    onCreateSketchDrawingRef.current?.({
+    sketchSavingRef.current = true;
+    setSketchSaving(true);
+    try {
+      const saved = await createDrawing({
       geometry,
       kind,
       label: sketchDraftLabel(kind, measuredKm),
@@ -5385,9 +5405,15 @@ function CopMapComponent({
       style: kind === "measurement" ? { stroke: "#facc15", fill: "#facc15", opacity: 0.08 } : style,
       symbol: { iconId: kind === "measurement" ? "measure" : kind, palette: "civil" },
       visibility: "private"
-    });
-    setSketchDraftPoints([]);
-    onSketchModeChangeRef.current?.("select");
+      });
+      if (saved && sketchModeRef.current === mode) {
+        setSketchDraftPoints([]);
+        onSketchModeChangeRef.current?.("select");
+      }
+    } finally {
+      sketchSavingRef.current = false;
+      setSketchSaving(false);
+    }
   }, [sketchDraftPoints]);
 
   const removeLastSketchDraftPoint = React.useCallback(() => {
@@ -5912,6 +5938,8 @@ function CopMapComponent({
             </button>
           )}
         </div>
+        {sketchToolsExpanded && sketchAudience ? <div className="map-sketch-audience">{sketchAudience}</div> : null}
+        {sketchSaveError && sketchToolsExpanded ? <div className="map-sketch-audience" role="alert">{sketchSaveError}</div> : null}
         {sketchToolsExpanded ? (
           <div
             className="map-sketch-style-panel"
@@ -6049,18 +6077,19 @@ function CopMapComponent({
         <div className="map-zone-create-hint map-sketch-create-hint">
           <strong>{sketchMode === "measurement" ? "Měření" : "Kreslení"}</strong>
           <span>{sketchDraftHint(sketchMode, sketchDraftPoints)}</span>
+          {sketchSaveError ? <span role="alert">{sketchSaveError}</span> : null}
           <div className="map-zone-create-actions">
             <button
-              disabled={sketchDraftPoints.length < (sketchMode === "polygon" ? 3 : 2)}
-              onClick={finishSketchDraft}
+              disabled={sketchSaving || sketchDraftPoints.length < (sketchMode === "polygon" ? 3 : 2)}
+              onClick={() => void finishSketchDraft()}
               type="button"
             >
               Uložit
             </button>
-            <button disabled={sketchDraftPoints.length === 0} onClick={removeLastSketchDraftPoint} type="button">
+            <button disabled={sketchSaving || sketchDraftPoints.length === 0} onClick={removeLastSketchDraftPoint} type="button">
               Zpět bod
             </button>
-            <button onClick={() => onSketchModeChangeRef.current?.("pan")} type="button">
+            <button disabled={sketchSaving} onClick={() => onSketchModeChangeRef.current?.("pan")} type="button">
               Zrušit
             </button>
           </div>
@@ -8785,6 +8814,18 @@ function buildRadioOverlayRenderProperties(
 }
 
 function situationFeatureStatus(feature: SituationFeature): { color: string; label: string; tone: string } {
+  if (feature.properties.sourceId === "demo-browser-only") {
+    const stale = feature.properties.stale ? " · neověřeno" : "";
+    if (feature.properties.category === "road_blockage") {
+      return { color: "#fb923c", label: `Neprůjezdné${stale}`, tone: "warning" };
+    }
+    if (feature.properties.category === "volunteer_point") {
+      return { color: "#38bdf8", label: `Shromaždiště${stale}`, tone: "info" };
+    }
+    if (feature.properties.stale) {
+      return { color: "#facc15", label: "Poslední známý stav", tone: "warning" };
+    }
+  }
   if (isMissionArenaFeature(feature)) {
     const role = missionArenaFeatureRole(feature);
     return {
@@ -10625,6 +10666,9 @@ function objectTypeLegendLabel(objectType: string): string {
 }
 
 function situationLegendLabel(properties: Record<string, unknown>): string {
+  if (properties.sourceId === "demo-browser-only") {
+    return stringProperty(properties.situationStatusLabel) ?? "Cvičná situace";
+  }
   const layer = stringProperty(properties.layer) ?? stringProperty(properties.layerId) ?? "";
   if (
     properties.weatherForecastArea ||

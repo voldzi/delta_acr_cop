@@ -82,7 +82,9 @@
   height: 100%;
 }
 
-.public-flood-demo .map-sketch-palette,
+.public-flood-demo:not(.flood-exercise) .map-sketch-palette,
+.flood-exercise .map-sketch-palette.collapsed,
+.flood-exercise .map-sketch-palette.expanded,
 .public-flood-demo .map-control-button[title="Přejít na moji polohu"],
 .public-flood-demo .map-control-button[title="Sledovat moji polohu"],
 .public-flood-demo .map-control-button[title="Vypnout sledování polohy"] {
@@ -104,12 +106,66 @@
 }
 
 .public-flood-demo-panel {
-  overflow-y: auto;
-  padding: 25px 25px 30px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
   border-left: 1px solid #395361;
   background: #192e3b;
 }
 
+.public-flood-demo-navigation {
+  padding: 14px 18px 12px;
+  border-bottom: 1px solid #395361;
+}
+.public-flood-demo-scroll {
+  min-height: 0;
+  overflow: auto;
+  padding: 18px 20px 24px;
+}
+.public-flood-demo-navigation h2 {
+  font-size: 1.25rem;
+}
+.public-flood-demo-navigation .public-flood-demo-actions {
+  margin-top: 8px;
+}
+.public-flood-demo-navigation button {
+  flex: 1 1 auto;
+}
+.public-flood-demo-panel button:disabled {
+  opacity: 0.58;
+  cursor: default;
+}
+.flood-exercise-work button {
+  margin: 10px 0 7px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-weight: 700;
+}
+.flood-exercise-work form label,
+.flood-exercise-reports small {
+  display: block;
+}
+.flood-exercise-work input {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid #59707b;
+  border-radius: 6px;
+  color: #f2f8fa;
+  background: #101d29;
+  font: inherit;
+}
+.flood-exercise-reports {
+  display: grid;
+  gap: 12px;
+  margin: 0 0 14px;
+  padding-inline-start: 20px;
+}
+.flood-exercise-link {
+  display: inline-block;
+  padding-block: 9px;
+  color: #b8e9ec;
+}
 .public-flood-demo-kicker {
   color: #8edee2;
   font-size: 0.72rem;
@@ -319,7 +375,6 @@
     min-height: 300px;
   }
   .public-flood-demo-panel {
-    overflow: visible;
     border-top: 1px solid #395361;
     border-left: 0;
   }
@@ -351,7 +406,7 @@
     left: 9px;
     font-size: 0.63rem;
   }
-  .public-flood-demo-panel {
-    padding: 20px 16px 28px;
+  .public-flood-demo-scroll {
+    padding: 16px;
   }
 }

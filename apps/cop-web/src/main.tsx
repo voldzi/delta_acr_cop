@@ -128,6 +128,7 @@ import {
   deleteSketchDrawing,
   fetchCopDashboardData,
   fetchCopAlerts,
+  fetchCommunityGroups,
   fetchIncidentFusionSuggestions,
   fetchIncidentTasks,
   fetchIncidents,
@@ -336,6 +337,7 @@ import {
   type TrackHistory
 } from "./track-history";
 import { ModalDialog } from "./ui/dialog";
+import { floodExercisePath } from "./flood-exercise";
 import { DataAvailabilityNotice, mapUnavailableMessage } from "./ui/data-availability";
 import { SelectField } from "./ui/select";
 import { Tooltip } from "./ui/tooltip";
@@ -1235,6 +1237,10 @@ export function App() {
   const [selectedSketchDrawingId, setSelectedSketchDrawingId] = React.useState<string | null>(null);
   const [sketchStatus, setSketchStatus] = React.useState<SituationLayerStatus>("disabled");
   const [sketchWarnings, setSketchWarnings] = React.useState<string[]>([]);
+  const [sketchSaveError, setSketchSaveError] = React.useState("");
+  const [sketchShare, setSketchShare] = React.useState<{
+    account: string; selectedId: string; groups: CommunityGroup[];
+  } | null>(null);
   const [communityReportOpen, setCommunityReportOpen] = React.useState(false);
   const [communityReportDraft, setCommunityReportDraft] = React.useState<CommunityReportDraft>(() =>
     createCommunityReportDraft()
@@ -1717,7 +1723,8 @@ export function App() {
     messagingVoiceCall?.title
   ]);
 
-  const [incidentTaskDraft, setIncidentTaskDraft] = React.useState("");
+  const [incidentTaskDrafts, setIncidentTaskDrafts] = React.useState<Record<string, string>>({});
+  const incidentRequestSequence = React.useRef(0);
   const [incidentWorkflowLoading, setIncidentWorkflowLoading] = React.useState(false);
   const [incidentWorkflowError, setIncidentWorkflowError] = React.useState<string | null>(null);
   const [incidentWorkflowStatus, setIncidentWorkflowStatus] = React.useState<string | null>(null);
@@ -1764,6 +1771,18 @@ export function App() {
   const mapDataReady = dataAccessReady && !deferMapData;
   const [mobilePairCodeFromPath, setMobilePairCodeFromPath] = React.useState(readMobilePairCodeFromLocation);
   const authSubjectId = subjectIdFromAuthSession(authSession);
+  const workflowAccountRef = React.useRef(userStorageScope);
+  React.useLayoutEffect(() => {
+    workflowAccountRef.current = userStorageScope;
+    incidentRequestSequence.current += 1;
+    setIncidentTaskDrafts({});
+    setIncidents([]);
+    setIncidentSuggestions([]);
+    setIncidentTasksById({});
+    setSelectedIncidentId(null);
+    setSketchShare(null);
+    setSketchSaveError("");
+  }, [userStorageScope]);
   const messagingRuntimeEnabled = Boolean(authToken);
 
   React.useEffect(() => {
@@ -5472,9 +5491,11 @@ export function App() {
   async function handleCreateSketchDrawing(input: CreateSketchDrawingRequest) {
     const token = requireSketchWriteToken();
     if (!token) {
-      return;
+      return false;
     }
     enableSketchLayer();
+    setSketchSaveError("");
+    const sharedGroupId = sketchShare?.account === userStorageScope ? sketchShare?.selectedId : undefined;
     const payload: SketchDrawingPayload & {
       geometry: CreateSketchDrawingRequest["geometry"];
       kind: CreateSketchDrawingRequest["kind"];
@@ -5486,18 +5507,44 @@ export function App() {
       properties: input.properties,
       style: input.style,
       symbol: input.symbol,
-      visibility: input.visibility ?? "private"
+      visibility: sharedGroupId ? "group" : input.visibility ?? "private",
+      ...(sharedGroupId ? { groupId: sharedGroupId } : {})
     };
     try {
       const drawing = await createSketchDrawing(apiBase, token, payload);
+      if (workflowAccountRef.current !== userStorageScope) return false;
       setSketchDrawings((current) => [drawing, ...current.filter((candidate) => candidate.id !== drawing.id)]);
       setSelectedSketchDrawingId(drawing.id);
       setSketchMode("select");
+      setSketchShare(null);
       setSketchStatus("online");
       setSketchWarnings([]);
+      return true;
     } catch (error) {
+      if (workflowAccountRef.current !== userStorageScope) return false;
       setSketchStatus("degraded");
-      setSketchWarnings([error instanceof Error ? error.message : "Zákres se nepodařilo uložit."]);
+      setSketchSaveError("Uložení zákresu se nepotvrdilo. Před opakováním zkontrolujte, zda už je na mapě.");
+      return false;
+    }
+  }
+
+  async function loadSketchShareGroups() {
+    const token = requireSketchWriteToken();
+    if (!token || !authSubjectId) return;
+    setSketchSaveError("");
+    try {
+      const { items } = await fetchCommunityGroups(apiBase, token);
+      if (workflowAccountRef.current !== userStorageScope) return;
+      setSketchShare({
+        account: userStorageScope,
+        selectedId: "",
+        groups: items.filter((group) => group.createdBy.subjectId === authSubjectId ||
+          group.members.some((member) => member.subjectId === authSubjectId && member.status === "active"))
+      });
+    } catch {
+      if (workflowAccountRef.current === userStorageScope) {
+        setSketchSaveError("Skupiny pro sdílení se nepodařilo načíst. Zákres můžete uložit pro sebe.");
+      }
     }
   }
 
@@ -7165,6 +7212,7 @@ export function App() {
       settings: {
         activeWorkspace,
         affiliationScope,
+        catalogLayerIds: visibleCatalogLayerIds,
         alertRadiusKm,
         autoFit: false,
         autoRefresh,
@@ -7485,20 +7533,23 @@ export function App() {
         limit: 20,
         statuses: openIncidentTaskStatuses
       });
+      if (workflowAccountRef.current !== userStorageScope) return;
       setIncidentTasksById((current) => ({
         ...current,
         [incidentId]: response.items
       }));
     },
-    [apiBase, authToken, openIncidentTaskStatuses]
+    [apiBase, authToken, openIncidentTaskStatuses, userStorageScope]
   );
 
   const loadIncidentWorkflow = React.useCallback(async () => {
+    const request = ++incidentRequestSequence.current;
     if (!authToken) {
       setIncidentSuggestions([]);
       setIncidents([]);
       setIncidentTasksById({});
       setSelectedIncidentId(null);
+      setIncidentTaskDrafts({});
       setIncidentWorkflowError(null);
       setIncidentWorkflowStatus("Incidentní workflow je dostupné po přihlášení operátora.");
       return;
@@ -7522,13 +7573,17 @@ export function App() {
         })
       ]);
       const nextIncidents = incidentResponse.items;
+      if (request !== incidentRequestSequence.current) return;
       const nextSelectedIncidentId =
-        selectedIncidentId && nextIncidents.some((incident) => incident.incidentId === selectedIncidentId)
-          ? selectedIncidentId
-          : (nextIncidents[0]?.incidentId ?? null);
+        selectedIncidentId ?? nextIncidents[0]?.incidentId ?? null;
 
       setIncidentSuggestions(suggestionResponse.items);
-      setIncidents(nextIncidents);
+      setIncidents((current) => {
+        const selected = current.find((incident) => incident.incidentId === nextSelectedIncidentId);
+        return selected && !nextIncidents.some((incident) => incident.incidentId === selected.incidentId)
+          ? [selected, ...nextIncidents]
+          : nextIncidents;
+      });
       setSelectedIncidentId(nextSelectedIncidentId);
       setIncidentWorkflowStatus(
         `Načteno ${nextIncidents.length} incidentů a ${suggestionResponse.items.length} návrhů.`
@@ -7550,14 +7605,17 @@ export function App() {
           return [incidentId, response.items] as const;
         })
       );
+      if (request !== incidentRequestSequence.current) return;
       setIncidentTasksById((current) => ({
         ...current,
         ...Object.fromEntries(taskPairs)
       }));
     } catch (error) {
-      setIncidentWorkflowError(error instanceof Error ? error.message : "Incidentní workflow není dostupné.");
+      if (request === incidentRequestSequence.current) {
+        setIncidentWorkflowError(error instanceof Error ? error.message : "Incidentní workflow není dostupné.");
+      }
     } finally {
-      setIncidentWorkflowLoading(false);
+      if (request === incidentRequestSequence.current) setIncidentWorkflowLoading(false);
     }
   }, [apiBase, authToken, mapBounds, openIncidentTaskStatuses, selectedIncidentId]);
 
@@ -7566,12 +7624,12 @@ export function App() {
       return;
     }
     void loadIncidentWorkflow();
+    return () => { incidentRequestSequence.current += 1; };
   }, [loadIncidentWorkflow, showAlertControls]);
 
   const handleSelectIncident = React.useCallback(
     (incidentId: string) => {
       setSelectedIncidentId(incidentId);
-      setIncidentTaskDraft("");
       void loadIncidentTasks(incidentId);
     },
     [loadIncidentTasks]
@@ -7668,17 +7726,20 @@ export function App() {
           status: "open",
           title: normalizedTitle
         });
+        if (workflowAccountRef.current !== userStorageScope) return;
         setIncidentTasksById((current) => ({
           ...current,
           [incidentId]: [task, ...(current[incidentId] ?? [])]
         }));
-        setIncidentTaskDraft("");
+        setIncidentTaskDrafts((drafts) => drafts[incidentId]?.trim() === normalizedTitle
+          ? { ...drafts, [incidentId]: "" }
+          : drafts);
         setIncidentWorkflowStatus("Úkol byl založen.");
       } catch (error) {
         setIncidentWorkflowError(error instanceof Error ? error.message : "Úkol se nepodařilo založit.");
       }
     },
-    [apiBase, authToken]
+    [apiBase, authToken, userStorageScope]
   );
 
   const handleUpdateIncidentTaskStatus = React.useCallback(
@@ -8089,6 +8150,11 @@ export function App() {
           <small>{priorityAlertAdditionalLabel}Podrobnosti</small>
         </button>
         <div className="topbar-actions">
+          {profileAccessReady && (
+            <a className="top-command-button" href={floodExercisePath} target="_blank" rel="noopener noreferrer">
+              Předvést
+            </a>
+          )}
           <button
             className="top-command-button"
             onClick={() => void navigator.clipboard?.writeText(currentMapShareUrl())}
@@ -8617,6 +8683,24 @@ export function App() {
                   onRequestRouteToPoint={copMapRequestRoute}
                   onStartNavigationToPoint={copMapStartNavigation}
                   onCreateSketchDrawing={copMapCreateSketchDrawing}
+                  sketchSaveError={sketchSaveError}
+                  sketchAudience={profileAccessReady ? (
+                    sketchShare?.account === userStorageScope ? (
+                      <label>
+                        Viditelnost příštího zákresu{" "}
+                        <select value={sketchShare.selectedId} onChange={(event) => {
+                          const selectedId = event.target.value;
+                          setSketchShare((current) => current && current.account === userStorageScope
+                            ? { ...current, selectedId } : current);
+                        }}>
+                          <option value="">Jen já</option>
+                          {sketchShare.groups.map((group) => <option key={group.groupId} value={group.groupId}>{group.name}</option>)}
+                        </select>
+                      </label>
+                    ) : (
+                      <button type="button" className="mini-button" onClick={() => void loadSketchShareGroups()}>Jen já · vybrat skupinu</button>
+                    )
+                  ) : undefined}
                   onDeleteSketchDrawing={copMapDeleteSketchDrawing}
                   onSelectSketchDrawing={handleMapSelectSketchDrawing}
                   onSketchModeChange={handleMapSketchModeChange}
@@ -8863,6 +8947,22 @@ export function App() {
                       : undefined
                   }
                   checkedAt={localSafetyFeed.checkedAt}
+                  onFocusFeature={mobileSheetViewport ? undefined : (feature) => {
+                    const point = collectSituationGeometryPoints(feature.geometry)[0];
+                    if (!point) return;
+                    setAutoFit(false);
+                    setMapView((previous) => ({
+                      bearing: previous?.bearing ?? 0,
+                      center: [point.lon, point.lat],
+                      pitch: previous?.pitch ?? 0,
+                      zoom: previous?.zoom ?? 12
+                    }));
+                    setFocusViewRequest((current) => current + 1);
+                    setSelectedSituationFeatureId(feature.properties.featureId);
+                    setSelectedSituationFeatureStableKey(stableSituationFeatureSelectionKey(feature));
+                    setSelectedObjectId(null);
+                    setSelectedEmergencyRouteInfo(null);
+                  }}
                   onSelectFeature={(featureId) => {
                     if (mobileSheetViewport) {
                       setMobileSafetyAlertId(featureId);
@@ -8899,13 +8999,14 @@ export function App() {
                     selectedIncidentId={selectedIncidentId}
                     statusMessage={incidentWorkflowStatus}
                     suggestions={incidentSuggestions}
-                    taskDraft={incidentTaskDraft}
+                    taskDrafts={incidentTaskDrafts}
                     tasksByIncidentId={incidentTasksById}
                     onAcceptSuggestion={(suggestion) => void handleAcceptIncidentSuggestion(suggestion)}
                     onCreateTask={(incidentId, title) => void handleCreateIncidentTask(incidentId, title)}
                     onRefresh={() => void loadIncidentWorkflow()}
                     onSelectIncident={handleSelectIncident}
-                    onTaskDraftChange={setIncidentTaskDraft}
+                    onTaskDraftChange={(incidentId, value) =>
+                      setIncidentTaskDrafts((drafts) => ({ ...drafts, [incidentId]: value }))}
                     onUpdateIncidentStatus={(incidentId, status) => void handleUpdateIncidentStatus(incidentId, status)}
                     onUpdateTaskStatus={(incidentId, taskId, status) =>
                       void handleUpdateIncidentTaskStatus(incidentId, taskId, status)
@@ -11483,12 +11584,14 @@ export function SafetyAlertBoard({
   evidenceState,
   checkedAt,
   onRetry,
+  onFocusFeature,
   onSelectFeature
 }: {
   features: SituationFeature[];
   evidenceState: LocalSafetyState;
   checkedAt?: number | null;
   onRetry?: () => void;
+  onFocusFeature?: (feature: SituationFeature) => void;
   onSelectFeature: (featureId: string) => void;
 }) {
   const summary = summarizeSafetyAlerts(features);
@@ -11559,6 +11662,9 @@ export function SafetyAlertBoard({
                   <button type="button" onClick={() => onSelectFeature(feature.properties.featureId)}>
                     Zobrazit detail výstrahy
                   </button>
+                  {onFocusFeature && (
+                    <button type="button" onClick={() => onFocusFeature(feature)}>Ukázat v mapě</button>
+                  )}
                   <span>{priorityFeatureBadge(feature)}</span>
                   <span>{sourceDisplayName(feature.properties.sourceId)}</span>
                   {observedAt ? <span>Čas záznamu {formatShortDateTime(observedAt)}</span> : null}
@@ -11583,7 +11689,7 @@ function IncidentWorkflowBoard({
   selectedIncidentId,
   statusMessage,
   suggestions,
-  taskDraft,
+  taskDrafts,
   tasksByIncidentId,
   onAcceptSuggestion,
   onCreateTask,
@@ -11600,19 +11706,20 @@ function IncidentWorkflowBoard({
   selectedIncidentId: string | null;
   statusMessage: string | null;
   suggestions: IncidentFusionSuggestion[];
-  taskDraft: string;
+  taskDrafts: Record<string, string>;
   tasksByIncidentId: Record<string, IncidentTaskRecord[]>;
   onAcceptSuggestion: (suggestion: IncidentFusionSuggestion) => void;
   onCreateTask: (incidentId: string, title: string) => void;
   onRefresh: () => void;
   onSelectIncident: (incidentId: string) => void;
-  onTaskDraftChange: (value: string) => void;
+  onTaskDraftChange: (incidentId: string, value: string) => void;
   onUpdateIncidentStatus: (incidentId: string, status: IncidentStatus) => void;
   onUpdateTaskStatus: (incidentId: string, taskId: string, status: IncidentTaskStatus) => void;
 }) {
   const selectedIncident =
     incidents.find((incident) => incident.incidentId === selectedIncidentId) ?? incidents[0] ?? null;
   const selectedTasks = selectedIncident ? (tasksByIncidentId[selectedIncident.incidentId] ?? []) : [];
+  const taskDraft = selectedIncident ? taskDrafts[selectedIncident.incidentId] ?? "" : "";
 
   return (
     <div className="incident-workflow-board">
@@ -11669,7 +11776,7 @@ function IncidentWorkflowBoard({
                       <span>{formatIncidentConfidence(suggestion.confidence)}</span>
                     </div>
                   </div>
-                  <button className="mini-button" onClick={() => onAcceptSuggestion(suggestion)} type="button">
+                    <button className="mini-button" disabled={loading} onClick={() => onAcceptSuggestion(suggestion)} type="button">
                     <Plus size={14} />
                     Převzít
                   </button>
@@ -11742,7 +11849,7 @@ function IncidentWorkflowBoard({
                 >
                   <input
                     aria-label="Nový úkol"
-                    onChange={(event) => onTaskDraftChange(event.target.value)}
+                    onChange={(event) => onTaskDraftChange(selectedIncident.incidentId, event.target.value)}
                     placeholder="Nový úkol k incidentu"
                     value={taskDraft}
                   />
@@ -15330,9 +15437,11 @@ function SettingsDrawer({
   onLogin: () => void;
   onLogout: () => void;
 }) {
+  const modal = useModalFocus<HTMLElement>(onClose);
   return (
     <div className="settings-backdrop" role="presentation">
-      <aside className="settings-drawer" aria-label="Moje nastavení">
+      <aside className="settings-drawer" aria-label="Moje nastavení" aria-modal="true" role="dialog"
+        ref={modal.dialogRef} onKeyDown={modal.onDialogKeyDown} tabIndex={-1}>
         <div className="settings-header">
           <div>
             <span>CSM</span>
@@ -15494,6 +15603,7 @@ function SettingsDrawer({
                 Zobrazit cvičná data
               </label>
               <PocDemoScenarioPanel
+                authenticated={Boolean(authToken)}
                 busy={demoScenarioBusy}
                 error={demoScenarioError}
                 scenario={demoScenario}
@@ -15702,6 +15812,7 @@ function SettingsDrawer({
 }
 
 function PocDemoScenarioPanel({
+  authenticated,
   busy,
   error,
   onRefresh,
@@ -15709,6 +15820,7 @@ function PocDemoScenarioPanel({
   onSeed,
   scenario
 }: {
+  authenticated: boolean;
   busy: "loading" | "resetting" | "seeding" | null;
   error: string | null;
   onRefresh: () => void;
@@ -15717,8 +15829,7 @@ function PocDemoScenarioPanel({
   scenario: DemoScenarioResponse | null;
 }) {
   const summary = scenario?.scenario.summary;
-  const disabled = busy !== null;
-  const status = scenario?.scenario.status ?? "empty";
+  const disabled = busy !== null || !authenticated;
   const generatedAt = scenario?.generatedAt ? new Date(scenario.generatedAt) : null;
   const generatedAtLabel =
     generatedAt && Number.isFinite(generatedAt.getTime())
@@ -15734,33 +15845,39 @@ function PocDemoScenarioPanel({
         </button>
       </div>
       <p className="settings-help">
+        <a href={floodExercisePath} target="_blank" rel="noopener noreferrer">Předvést · Povodeň ↗</a>
+        {" "}Nácvik se otevře v samostatné kartě s modelovými daty.
+      </p>
+      <p className="settings-help">
         Řízený scénář připraví ukázkové skupiny, hlášení a zákresy pro PoC průchod. Reset smaže pouze data označená
         tímto demo scénářem.
       </p>
       <ReadinessRow label="Scénář" value={scenario?.scenario.label ?? "Povodeň - Středočeský kraj"} tone="neutral" />
       <ReadinessRow
         label="Stav"
-        value={status === "ready" ? "připraveno" : "prázdné"}
-        tone={status === "ready" ? "ok" : "neutral"}
+        value={!authenticated ? "Pro kontrolu se přihlaste" : error ? "Stav se nepodařilo ověřit" :
+          busy ? "Kontroluji" : !scenario ? "Neověřeno" :
+            scenario.scenario.status === "ready" ? "Nalezeny cvičné záznamy" : "Bez cvičných záznamů"}
+        tone="neutral"
       />
       <ReadinessRow
         label="Skupiny"
-        value={String(summary?.groupCount ?? 0)}
+        value={summary && !error ? String(summary.groupCount) : "—"}
         tone={(summary?.groupCount ?? 0) > 0 ? "ok" : "neutral"}
       />
       <ReadinessRow
         label="Hlášení"
-        value={String(summary?.reportCount ?? 0)}
+        value={summary && !error ? String(summary.reportCount) : "—"}
         tone={(summary?.reportCount ?? 0) > 0 ? "ok" : "neutral"}
       />
       <ReadinessRow
         label="Zákresy"
-        value={String(summary?.drawingCount ?? 0)}
+        value={summary && !error ? String(summary.drawingCount) : "—"}
         tone={(summary?.drawingCount ?? 0) > 0 ? "ok" : "neutral"}
       />
       {generatedAtLabel ? <ReadinessRow label="Kontrola" value={generatedAtLabel} tone="neutral" /> : null}
       {error ? <div className="error-banner">PoC demo: {error}</div> : null}
-      <div className="settings-button-row">
+      {authenticated && <div className="settings-button-row">
         <button className="primary-button secondary" disabled={disabled} onClick={onSeed} type="button">
           <Play size={16} />
           {busy === "seeding" ? "Připravuji..." : "Připravit PoC data"}
@@ -15769,7 +15886,7 @@ function PocDemoScenarioPanel({
           <Trash2 size={15} />
           {busy === "resetting" ? "Čistím..." : "Vyčistit demo"}
         </button>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -26940,7 +27057,8 @@ if (rootElement) {
     window.location.pathname === "/demo/flood-central-bohemia" ||
     window.location.pathname === "/ardos-demo" ||
     window.location.pathname === "/ardos-demo/";
-  if (isXrRoute || isGlobeRoute || isAccountDeletionRoute || isPublicFloodDemoRoute) registerCopServiceWorker();
+  const isFloodExerciseRoute = window.location.pathname === floodExercisePath;
+  if (isXrRoute || isGlobeRoute || isAccountDeletionRoute || isPublicFloodDemoRoute || isFloodExerciseRoute) registerCopServiceWorker();
   const rootWindow = window as Window & { __copWebRoot?: Root };
   const root = rootWindow.__copWebRoot ?? createRoot(rootElement);
   rootWindow.__copWebRoot = root;
@@ -26951,9 +27069,9 @@ if (rootElement) {
           <React.Suspense fallback={<main className="app-fatal-fallback">Načítám správu účtu…</main>}>
             <AccountDeletionPage />
           </React.Suspense>
-        ) : isPublicFloodDemoRoute ? (
+        ) : isPublicFloodDemoRoute || isFloodExerciseRoute ? (
           <React.Suspense fallback={<main className="app-fatal-fallback">Načítám povodňovou ukázku COP…</main>}>
-            <PublicFloodDemo />
+            <PublicFloodDemo exercise={isFloodExerciseRoute} />
           </React.Suspense>
         ) : isXrRoute ? (
           <React.Suspense

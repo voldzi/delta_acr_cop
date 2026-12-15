@@ -68,12 +68,13 @@ self.addEventListener("fetch", (event) => {
   ) {
     return;
   }
-  // The public demo route must not fall back to an unrelated cached COP shell.
+  // Keep the guided presentations separate from the cached working application.
   if (
     url.origin === self.location.origin &&
     (url.pathname === "/ardos-demo" ||
       url.pathname.startsWith("/ardos-demo/") ||
-      url.pathname === "/demo/flood-central-bohemia")
+      url.pathname === "/demo/flood-central-bohemia" ||
+      url.pathname === "/cviceni/povoden")
   ) {
     return;
   }
