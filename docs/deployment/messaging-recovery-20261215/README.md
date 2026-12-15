@@ -53,6 +53,35 @@ in place can overwrite later changes. Use the approved recovery procedure
 and preserve the deletion safeguards.
 
 Follow up with the live two-device test, locked-screen push and TURN audio.
-The app also still needs a scoped migration of browser-side readable history,
-notification delivery durability, and better monitoring of Matrix workers
-and COP disk headroom.
+
+## Follow-up release
+
+- COP Chat `85eba3a` is live on image `sha256:ccee7a1251fdc48c7a062a325ed2d5d4bfbb4d0430f08c4c32372d3296f87bc0`.
+  Both public entry points serve the new bundle. 336 tests and the image
+  startup check passed. Readable messages from the new timeline stay in memory.
+  The shared browser bridge keeps only an unread count on disk. A legacy
+  per-account timeline is still available to the matching Matrix user after
+  room membership has been established. These copies were deliberately
+  retained to preserve access to history during a migration.
+- Messaging `ddaee23` is pinned to COMM image
+  `sha256:bdb013d91c15f3d3b32d7e3f2a9565d16c8573ef530c4f62be38a787cc2a0f53`.
+  The image config and layers matched the tested build after transfer.
+  The test stage passed 318 tests, with 49 optional tests skipped.
+  The notification intake path durably reserves each idempotency key before
+  it calls the push provider. After an interrupted attempt it reports
+  `unconfirmed` and avoids a second provider call. If the actor, source or all
+  recipients become forbidden during delivery, the reservation is removed.
+  The established Matrix push gateway path is separate from this intake.
+
+The Messaging activation's final raw host comparison returned
+`MESSAGING_HOST_CONFIG_CHANGED` after the healthy container was created.
+A separate read-only comparison with the previously verified root-held
+baseline found identical host config, mounts and network IDs. The Compose
+render differed only in the API image and the peer containers predated the
+release. The original comparison failure remains part of the rollout history.
+Both local health endpoints and the public COP Messaging status passed.
+
+The follow-up chat return image is tagged
+`delta-acr-cop-chat:rollback-before-85eba3a`. The previous Messaging image
+and original protected Compose pin were retained. No iPhone was connected
+for locked-screen notification, audio or two-device acceptance.
