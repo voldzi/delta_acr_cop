@@ -3,6 +3,7 @@ import { AiGateway } from "@cop/ai-gateway";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ACCOUNT_ERASURE_ADAPTER_IDS, AccountErasureService, type AccountErasureOwnerReadiness } from "./account-erasure.js";
 import { createMessagingProviderFromEnv, type MessagingProviderStatus } from "./messaging-provider.js";
+import type { MediaStorage } from "./media-storage.js";
 import { MemoryMobilityStore } from "./mobility-store.js";
 import { buildServer } from "./server.js";
 
@@ -15,6 +16,37 @@ function deferred<T>() {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.useRealTimers(); });
 
 describe("independent dependency health probes", () => {
+  it("recovers report media after startup using one shared read-only probe", async () => {
+    const result = deferred<boolean>();
+    const storage: MediaStorage = {
+      name: "test-media",
+      init: vi.fn().mockRejectedValue(new Error("unavailable at startup")),
+      close: vi.fn().mockResolvedValue(undefined),
+      probeExistingStorage: vi.fn().mockReturnValue(result.promise),
+      createUploadSlot: vi.fn(),
+      createReadUrl: vi.fn(),
+      getObject: vi.fn(),
+      putObject: vi.fn()
+    };
+    const app = buildServer({ mediaStorage: storage });
+    const readStatus = async () => {
+      const response = await app.inject({ method: "GET", url: "/health/dependencies" });
+      return response.json().dependencies.find((entry: { name: string }) => entry.name === "media-storage").status;
+    };
+    try {
+      await app.ready();
+      expect(await Promise.all([readStatus(), readStatus()])).toEqual(["degraded", "degraded"]);
+      expect(storage.probeExistingStorage).toHaveBeenCalledTimes(1);
+      result.resolve(true);
+      await vi.waitFor(async () => expect(await readStatus()).toBe("ok"));
+      expect(storage.init).toHaveBeenCalledTimes(1);
+      expect(storage.probeExistingStorage).toHaveBeenCalledTimes(1);
+    } finally {
+      result.resolve(false);
+      await app.close();
+    }
+  });
+
   it("starts all three probes before any finishes and preserves an unavailable owner", async () => {
     vi.stubEnv("COP_HEALTH_DEPENDENCY_TIMEOUT_MS", "20000");
     vi.stubEnv("COP_AI_HEALTH_DEPENDENCY_TIMEOUT_MS", "20000");
