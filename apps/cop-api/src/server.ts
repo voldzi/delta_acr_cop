@@ -1134,6 +1134,8 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   let sketchDrawingStoreDetail = sketchDrawingStore ? `${sketchDrawingStore.name}: initializing` : "disabled";
   let mediaStorageStatus: DependencyStatus = mediaStorage ? "degraded" : "disabled";
   let mediaStorageDetail = mediaStorage ? `${mediaStorage.name}: initializing` : "disabled";
+  let mediaStorageRecovery: Promise<boolean> | undefined;
+  let mediaStorageNextProbeAt = 0;
   let mobileDeviceStoreStatus: DependencyStatus = "degraded";
   let mobileDeviceStoreDetail = `${mobileDeviceStore.name}: initializing`;
   let voiceCallStoreStatus: DependencyStatus = "degraded";
@@ -1910,6 +1912,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     },
     dependencies: async (_request, reply) => {
       reply.header("Cache-Control", "no-store");
+      void recoverMediaStorage();
       // Independent probes retain their own timeouts and failure states.
       // Starting them together bounds response latency by the slowest probe.
       const [erasureOwners, messaging, aiGatewayDependency] = await Promise.all([
@@ -2311,6 +2314,23 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
       mediaStorageDetail = `${mediaStorage.name}: ${errorMessage(error)}`;
       app.log.error({ error }, "Media storage initialization failed; attachment uploads are unavailable.");
     }
+  }
+
+  function recoverMediaStorage(): Promise<boolean> {
+    if (mediaStorageStatus === "ok") return Promise.resolve(true);
+    if (mediaStorageRecovery) return mediaStorageRecovery;
+    if (!mediaStorage?.probeExistingStorage || Date.now() < mediaStorageNextProbeAt) return Promise.resolve(false);
+    mediaStorageRecovery = Promise.resolve().then(async () => {
+      if (!await mediaStorage.probeExistingStorage!()) return false;
+      mediaStorageStatus = "ok";
+      mediaStorageDetail = `${mediaStorage.name}: ready`;
+      app.log.info("Community media storage is available again.");
+      return true;
+    }).catch(() => false).finally(() => {
+      mediaStorageRecovery = undefined;
+      mediaStorageNextProbeAt = Date.now() + 30_000;
+    });
+    return mediaStorageRecovery;
   }
 
   async function countTrackHistoryPoints(): Promise<number> {
@@ -8607,7 +8627,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
       if (!actor) {
         return reply;
       }
-      if (!mediaStorage || mediaStorageStatus !== "ok") {
+      if (!mediaStorage || !await recoverMediaStorage()) {
         return sendError(
           reply,
           503,
@@ -8850,7 +8870,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
       if (!actor) {
         return reply;
       }
-      if (!mediaStorage || mediaStorageStatus !== "ok") {
+      if (!mediaStorage || !await recoverMediaStorage()) {
         return sendError(
           reply,
           503,
@@ -8919,7 +8939,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     },
 
     getReportAttachmentContent: async (request, reply) => {
-      if (!mediaStorage || mediaStorageStatus !== "ok") {
+      if (!mediaStorage || !await recoverMediaStorage()) {
         return sendError(
           reply,
           503,
@@ -8989,7 +9009,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     },
 
     getReportAttachmentDerivativeContent: async (request, reply) => {
-      if (!mediaStorage || mediaStorageStatus !== "ok") {
+      if (!mediaStorage || !await recoverMediaStorage()) {
         return sendError(
           reply,
           503,

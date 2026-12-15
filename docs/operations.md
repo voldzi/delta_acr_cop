@@ -1,5 +1,18 @@
 # Operations
 
+## Messaging and report media
+
+Web chat sends a read receipt for the latest readable event only while its
+message row is visible in the foreground. An embedded panel hidden by the host
+keeps synchronizing without acknowledging the event. The Matrix client checks
+the event ID again after joining the room.
+
+If report media initialization fails, the dependency check and attachment
+routes can recover by verifying the configured bucket with a signed HEAD.
+Concurrent requests share the probe and failures are retried at most once
+every 30 seconds. Recovery cannot create a bucket and does not attest erasure
+readiness. Use the individual `media-storage` dependency result to monitor it.
+
 ### Driver layers and catalog recovery
 
 Use a comma-separated allowlist of exact IDs in `COP_DRIVER_LAYERS`. An empty value disables the driver menu. When absent, the default set excludes nowcasts and community reports. The [driver contract](integration/45_JIZDA_DRIVER_LAYERS.md) lists the supported IDs. Enabling a layer also requires an online provider, a selectable enabled entry and attribution. Winter separately requires the existing authenticated winter switch. Change the server configuration through the approved configuration path, refresh the catalog and verify the authenticated viewport. Restore the prior list to withdraw an overlay. Old clients need one update to understand this contract.

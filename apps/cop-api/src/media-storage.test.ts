@@ -38,6 +38,24 @@ describe("S3PresignedMediaStorage", () => {
     expect(methods).toEqual(["HEAD", "PUT"]);
   });
 
+  it("uses only a bounded HEAD when retrying an unavailable bucket", async () => {
+    const fetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>()
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+    const storage = testStorage();
+
+    await expect(storage.probeExistingStorage()).resolves.toBe(false);
+    await expect(storage.probeExistingStorage()).resolves.toBe(false);
+    await expect(storage.probeExistingStorage()).resolves.toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    for (const [url, options] of fetch.mock.calls) {
+      expect(url).toBe("http://seaweed.test:8333/cop-community-media");
+      expect(options).toMatchObject({ method: "HEAD", redirect: "error", signal: expect.any(AbortSignal) });
+    }
+  });
+
   it("returns a presigned upload slot on the public endpoint", async () => {
     vi.stubGlobal("fetch", async () => new Response(null, { status: 200 }));
     const storage = testStorage();

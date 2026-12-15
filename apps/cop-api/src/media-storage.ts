@@ -40,6 +40,7 @@ export interface MediaStorage {
   close(): Promise<void>;
   diagnostics?(): string | undefined;
   init(): Promise<void>;
+  probeExistingStorage?(): Promise<boolean>;
   createUploadSlot(request: MediaUploadRequest, now: Date): Promise<MediaUploadSlot>;
   createReadUrl(request: MediaObjectReadRequest, now: Date): Promise<string>;
   getObject(request: MediaObjectReadRequest, now: Date): Promise<MediaObjectReadResult>;
@@ -111,6 +112,21 @@ export class S3PresignedMediaStorage implements MediaStorage {
   }
 
   async close(): Promise<void> {}
+
+  async probeExistingStorage(): Promise<boolean> {
+    try {
+      const response = await signedS3Request({
+        ...this.config,
+        method: "HEAD",
+        timestamp: new Date(),
+        signal: AbortSignal.timeout(1500)
+      });
+      await response.body?.cancel();
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }
 
   diagnostics(): string {
     const endpoint = new URL(this.config.endpoint);

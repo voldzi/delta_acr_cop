@@ -307,7 +307,7 @@ export interface MatrixMessagingSession {
   joinInvitedRooms(): Promise<void>;
   leaveRoom(roomId: string): Promise<void>;
   loadMoreTimeline(roomId: string, limit?: number): Promise<{ exhausted: boolean; messages: MatrixTimelineMessage[] }>;
-  markRoomRead(roomId: string): Promise<void>;
+  markRoomRead(roomId: string, eventId: string, canSend: () => boolean): Promise<boolean>;
   prepareEncryptionRecoveryForMobile(onProgress?: MatrixEncryptionRecoveryProgressCallback): Promise<string>;
   refreshBootstrap(bootstrap: MessagingBootstrapResponse): boolean;
   rejectVoiceCall(callId: string): Promise<void>;

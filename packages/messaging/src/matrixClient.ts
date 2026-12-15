@@ -1139,33 +1139,32 @@ export async function createMatrixMessagingSession(
         throw formatMatrixClientError(caught, homeserverBaseUrl, "načíst starší zprávy");
       }
     },
-    markRoomRead: async (roomId) => {
-      if (typeof client.sendReadReceipt !== "function" && typeof client.setRoomReadMarkers !== "function") {
-        return;
-      }
+    markRoomRead: async (roomId, eventId, canSend) => {
+      if (!canSend()) return false;
       try {
         await joinInvitedRooms();
         await ensureJoinedRoom(client, roomId, homeserverBaseUrl);
         const room = findMatrixRoom(client, roomId);
         const latestEvent = latestReadableMessageEvent(room);
-        const latestEventId = latestEvent?.getId?.();
-        if (!latestEvent || !latestEventId) {
-          return;
+        if (!latestEvent || latestEvent.getId?.() !== eventId || !canSend()) {
+          return false;
         }
         const operations: Array<Promise<unknown>> = [];
         if (typeof client.sendReadReceipt === "function") {
           operations.push(client.sendReadReceipt(latestEvent));
         }
         if (typeof client.setRoomReadMarkers === "function") {
-          operations.push(client.setRoomReadMarkers(roomId, latestEventId, latestEvent));
+          operations.push(client.setRoomReadMarkers(roomId, eventId, latestEvent));
         }
         const results = await Promise.allSettled(operations);
-        if (results.some((result) => result.status === "fulfilled")) {
-          readOverrideByRoomId.set(roomId, latestEventId);
+        const acknowledged = results.some((result) => result.status === "fulfilled");
+        if (acknowledged) {
+          readOverrideByRoomId.set(roomId, eventId);
+          publishRooms();
         }
-        publishRooms();
+        return acknowledged;
       } catch {
-        // Read receipts are a best-effort UX signal. Message delivery must not fail because of them.
+        return false;
       }
     },
     prepareEncryptionRecoveryForMobile: async (onProgress) => {

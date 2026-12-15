@@ -1453,7 +1453,12 @@ describe("Matrix client diagnostics", () => {
     const session = await createMatrixMessagingSession(createBootstrap(), { onRoomsChanged });
 
     expect(session.getRooms()[0]?.unreadCount).toBe(2);
-    await session.markRoomRead("!chat:cop.local");
+    const canSend = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);
+    await expect(session.markRoomRead("!chat:cop.local", "$latest", canSend)).resolves.toBe(false);
+    await expect(session.markRoomRead("!chat:cop.local", "$older", () => true)).resolves.toBe(false);
+    expect(sendReadReceipt).not.toHaveBeenCalled();
+    expect(setRoomReadMarkers).not.toHaveBeenCalled();
+    await expect(session.markRoomRead("!chat:cop.local", "$latest", () => true)).resolves.toBe(true);
     expect(sendReadReceipt).toHaveBeenCalledWith(latest);
     expect(setRoomReadMarkers).toHaveBeenCalledWith("!chat:cop.local", "$latest", latest);
     expect(session.getRooms()[0]?.unreadCount).toBe(0);
@@ -1462,6 +1467,8 @@ describe("Matrix client diagnostics", () => {
     unreadCount = 1;
     timeline.push(newer);
     expect(session.getRooms()[0]?.unreadCount).toBe(1);
+    await expect(session.markRoomRead("!chat:cop.local", "$latest", () => true)).resolves.toBe(false);
+    expect(sendReadReceipt).toHaveBeenCalledTimes(1);
   });
 
   it("keeps an empty initial scrollback retryable while Matrix sync warms the timeline", async () => {

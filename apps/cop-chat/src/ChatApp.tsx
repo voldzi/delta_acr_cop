@@ -473,16 +473,28 @@ export function canMarkActiveChatRead({
   selectedRoomId: string | null;
   timeline: MatrixTimelineMessage[];
 }): boolean {
-  if (!item || !selectedRoomId) {
+  const eventId = item?.latest?.eventId;
+  return Boolean(selectedRoomId && item?.roomId === selectedRoomId && eventId && timeline.some(
+    (message) => message.eventId === eventId && message.decryptionState !== "undecryptable"
+  ));
+}
+
+function canSeeChatMessage(row: HTMLElement, canvas: HTMLElement): boolean {
+  try {
+    if (document.visibilityState !== "visible" || !window.top?.document.hasFocus()) return false;
+    if (window.parent !== window && (!window.frameElement || window.frameElement.closest('[aria-hidden="true"]'))) {
+      return false;
+    }
+    if (!row.isConnected || !canvas.contains(row)) return false;
+    const message = row.getBoundingClientRect();
+    const viewport = canvas.getBoundingClientRect();
+    const width = Math.min(message.right, viewport.right, window.innerWidth) - Math.max(message.left, viewport.left, 0);
+    const height = Math.min(message.bottom, viewport.bottom, window.innerHeight) - Math.max(message.top, viewport.top, 0);
+    return width > 0 && height > 0 && height >= Math.min(message.height, viewport.height) / 2;
+  } catch {
+    // A cross-origin host cannot confirm that its panel is visible.
     return false;
   }
-  if (item.roomId && item.roomId !== selectedRoomId) {
-    return false;
-  }
-  if (!item.latest?.eventId) {
-    return true;
-  }
-  return timeline.some((message) => message.eventId === item.latest?.eventId);
 }
 
 function chatSummarySyncState({
@@ -1874,8 +1886,10 @@ export function ChatApp() {
     }
   }, [selectedConversationId, selectedGroupId, selectedRoomId, showJumpToLatest, timeline.length]);
 
-  React.useEffect(() => {
-    if (!activeChat || !selectedRoomId || !matrixSession) {
+  React.useLayoutEffect(() => {
+    const eventId = activeChat?.latest?.eventId;
+    const canvas = messageCanvasRef.current;
+    if (!authToken || !eventId || !canvas || !activeChat || !selectedRoomId || !matrixSession) {
       return;
     }
     if (activeChat.unreadCount === 0 && !activeChat.manuallyUnread) {
@@ -1884,16 +1898,52 @@ export function ChatApp() {
     if (!canMarkActiveChatRead({ item: activeChat, selectedRoomId, timeline: timelineMessages })) {
       return;
     }
-    markChatRead(activeChat);
-    void matrixSession.markRoomRead(selectedRoomId);
+    const row = canvas.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(eventId)}"]`);
+    if (!row) return;
+
+    let active = true;
+    let intersects = false;
+    let sending = false;
+    const canSend = () => active && intersects && canSeeChatMessage(row, canvas);
+    const acknowledge = async () => {
+      if (sending || !canSend() || !navigator.onLine) return;
+      sending = true;
+      try {
+        if (await matrixSession.markRoomRead(selectedRoomId, eventId, canSend) && active) {
+          markChatRead(activeChat);
+        }
+      } finally {
+        sending = false;
+      }
+    };
+    const check = () => void acknowledge();
+    const observer = new IntersectionObserver(([entry]) => {
+      intersects = entry?.isIntersecting === true;
+      check();
+    });
+    observer.observe(row);
+    canvas.addEventListener("scroll", check, { passive: true });
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", check);
+    window.addEventListener("online", check);
+    return () => {
+      active = false;
+      observer.disconnect();
+      canvas.removeEventListener("scroll", check);
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("focus", check);
+      window.removeEventListener("online", check);
+    };
   }, [
     activeChat?.latest?.eventId,
     activeChat?.manuallyUnread,
     activeChat?.preferenceKey,
     activeChat?.unreadCount,
+    authToken,
     matrixSession,
     selectedRoomId,
-    timelineMessages
+    timelineMessages,
+    virtualTimeline.rows
   ]);
 
   React.useEffect(() => {
